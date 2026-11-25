@@ -1,6 +1,6 @@
 
 (async () => {
-  const VERSION = "1.6.1";
+  const VERSION = "1.6.2";
   const STORAGE_KEY = "cm_helper_v540_sellers";
   const MARKET_CACHE_KEY = "cm_helper_v44_market_cache";
   const CATALOG_CACHE_KEY = "cm_helper_v540_product_cache";
@@ -1306,6 +1306,7 @@
           </button>
         </div>
         <div id="cm-cart-pack-info" style="margin-top:6px;color:#555"></div>
+        <div id="cm-cart-pack-status" role="status"></div>
       </div>
       <button id="cm-export" style="padding:7px 10px">Exportar resumen</button>
       <button id="cm-clear-cache" style="padding:7px 10px">Borrar caché catálogo</button>
@@ -2292,7 +2293,7 @@
       recoverShippingProbe:()=>navigator.locks?navigator.locks.request("cm-master-cart",recoverProbe):recoverProbe(),
       get cartProcessedCount(){return Object.keys(readMasterAttempts()).filter(belongsToCartContext).length},
       resetCartProgress:()=>navigator.locks?navigator.locks.request("cm-master-cart",resetCartProgress):resetCartProgress(),
-      addPack:pack=>navigator.locks?navigator.locks.request("cm-master-cart",()=>addPack(pack)):addPack(pack),
+      addPack:(pack,onProgress)=>navigator.locks?navigator.locks.request("cm-master-cart",()=>addPack(pack,onProgress)):addPack(pack,onProgress),
       get covered(){return new Set(results.flatMap(s=>s.items.map(o=>o.key))).size}};
     return response;
     async function recoverProbe(){
@@ -2319,7 +2320,7 @@
       const analysis=await response.analyze();
       return {analysis,mode:'cart-read-only',observed,failures,stopped,pending:!!probe.pending()};
     }
-    async function addPack(pack){
+    async function addPack(pack,onProgress){
         if(masterCartBusy)throw Error("Ya se está añadiendo un lote.");
         if(window.CMShippingProbe?.pending())throw Error("Retira la carta de prueba pendiente antes de añadir un lote.");
         const allowed=new Set(planSellers.flatMap(s=>s.offers));
@@ -2333,26 +2334,54 @@
         });
         if(!pending.length)return {added:0,skipped:0,stopped:"El lote ya está procesado."};
         masterCartBusy=true;
-        let added=0,skipped=0,stopped="";
+        let added=0,skipped=0,stopped="",currentCard="";
         try{
-          const token=await getCurrentCartToken(pending[0].url);
-          for(const o of pending){
-            if(!await o.verify(o)){staleIds.add(o.article_id);skipped++;continue}
+          const token=await duringCartStep(onProgress,"Preparando el carrito de "+pending[0].seller+"…",()=>getCurrentCartToken(pending[0].url));
+          for(const [index,o] of pending.entries()){
+            currentCard=cartCardLabel(o);
+            const step=action=>cartStepText(action,currentCard,index+1,pending.length,added,skipped);
+            if(!await duringCartStep(onProgress,step("Comprobando"),()=>o.verify(o))){
+              staleIds.add(o.article_id);
+              skipped++;
+              onProgress?.(step("Omitida"));
+              continue;
+            }
             markMasterAttempt(cartKey(o));
             try{
-              await addArticleToCart(o.article_id,token,1,o.url);
+              await duringCartStep(onProgress,step("Añadiendo"),()=>addArticleToCart(o.article_id,token,1,o.url));
               added++;
             }catch(e){
-              if(e.cartType==="unavailable"){clearMasterAttempt(cartKey(o));staleIds.add(o.article_id);skipped++;continue}
+              if(e.cartType==="unavailable"){
+                clearMasterAttempt(cartKey(o));staleIds.add(o.article_id);skipped++;
+                onProgress?.(step("Omitida"));
+                continue;
+              }
               throw e;
             }
+            onProgress?.(step("Añadida"));
             await sleep(1400);
           }
-        }catch(e){stopped=e.message}
+        }catch(e){stopped=(currentCard?"Lote detenido en "+currentCard+" · ":"")+e.message}
         finally{masterCartBusy=false}
-        return {added,skipped,stopped};
+        return {added,skipped,stopped,remaining:pending.length-added-skipped};
     }
   };
+
+  function cartCardLabel(offer){
+    return [offer.name,offer.number,offer.variant].filter(Boolean).join(" · ");
+  }
+
+  function cartStepText(action,card,position,total,added,skipped){
+    return `${action} ${card} · Carta ${position}/${total} · Añadidas: ${added} · Omitidas: ${skipped} · Pendientes: ${total-added-skipped}`;
+  }
+
+  async function duringCartStep(report,message,operation){
+    if(!report)return operation();
+    report(message);
+    const timer=setTimeout(()=>report(message+" · Sigo esperando a Cardmarket (más de 10 s)."),10000);
+    try{return await operation()}
+    finally{clearTimeout(timer)}
+  }
 
   function tokenFromDoc(doc) {
     const inp=doc?.querySelector?.('input[name="__cmtkn"]');
@@ -4070,7 +4099,7 @@
 
       const opt=document.createElement("option");
       opt.value=s;
-      opt.textContent=`${s} [${country}] · ${offers.length} cartas · ${fmt(cardCost)} + porte ${fmt(shipping)}${done?` · ${done}/${offers.length} añadidas`:""}`;
+      opt.textContent=`${s} [${country}] · ${offers.length} cartas · ${fmt(cardCost)} + porte ${fmt(shipping)}${done?` · ${done}/${offers.length} procesadas`:""}`;
       sel.appendChild(opt);
     }
 
@@ -4289,12 +4318,17 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
     return result;
   }
 
-  $("#cm-cart-seller").onchange = updateCartPackInfo;
+  $("#cm-cart-seller").onchange = ()=>{
+    $("#cm-cart-pack-status").textContent="";
+    updateCartPackInfo();
+  };
 
   $("#cm-add-cart-pack").onclick = async () => {
     const btn=$("#cm-add-cart-pack");
     const log=$("#cm-log");
-    const seller=$("#cm-cart-seller").value;
+    const sellerSelect=$("#cm-cart-seller");
+    const seller=sellerSelect.value;
+    const report=text=>{$("#cm-cart-pack-status").textContent=text};
     const grouped=planOffersBySeller();
     const allOffers=grouped[seller]||[];
 
@@ -4307,12 +4341,12 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
     if(!Number.isFinite(batch) || batch<1) batch=30;
     batch=Math.min(batch,100);
 
-    btn.disabled=true;
+    btn.disabled=sellerSelect.disabled=true;
 
     try{
       // IMPORTANT: old seller scans do not contain article_id.
       // Refresh this seller once and sync the whole pack before attempting the cart.
-      const refresh=await refreshSellerForCart(seller);
+      const refresh=await duringCartStep(report,"Comprobando las ofertas de "+seller+"…",()=>refreshSellerForCart(seller));
 
       const refreshedGrouped=planOffersBySeller();
       const refreshedAll=refreshedGrouped[seller]||[];
@@ -4320,6 +4354,7 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
       const offers=refreshedAll.slice(already,already+batch);
 
       if(!offers.length){
+        report("Lote de "+seller+" ya procesado.");
         log.textContent += `\n${seller}: ya se han añadido todas las cartas de este pack en esta sesión.\n`;
         return;
       }
@@ -4335,6 +4370,7 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
       }
 
       if(!availableOffers.length){
+        report("Lote de "+seller+" · Añadidas: 0 · Omitidas: "+staleOffers.length);
         log.textContent += `\nNo queda ninguna carta disponible en esta tanda. Regenera el plan para reasignar estas cartas a otros vendedores.\n`;
         cartPackProgress[seller]=already+offers.length;
         saveSmartPlanSession();
@@ -4357,31 +4393,33 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
         `Progreso: ${already}/${refreshedAll.length} procesadas en esta sesión.\n\n` +
         `¿Añadir las disponibles de esta tanda al carrito?`;
 
-      // Continue using only currently available offers.
-      offers.length = 0;
-      offers.push(...availableOffers);
-
-      if(!confirm(msg)) return;
+      if(!confirm(msg)){report("Tanda cancelada.");return}
 
       let ok=0, failed=0;
-      let skippedStale=staleOffers.length;
+      let skippedStale=0, stopped="";
 
       log.textContent += `\nAÑADIENDO PACK DE VENDEDOR\n`;
       log.textContent += `${seller} [${country}] · tanda ${offers.length} · ${fmt(batchCost)} en cartas\n\n`;
 
-      const token=await getCurrentCartToken(offers[0]?.url||location.href);
+      const token=await duringCartStep(report,"Preparando el carrito de "+seller+"…",()=>getCurrentCartToken(availableOffers[0].url||location.href));
 
       for(let i=0;i<offers.length;i++){
         const o=offers[i];
+        const card=cartCardLabel(o);
+        const step=action=>cartStepText(action,card,i+1,offers.length,ok,skippedStale);
+        if(!o.article_id){
+          skippedStale++;
+          report(step("Omitida"));
+          continue;
+        }
         log.textContent += `[${already+i+1}/${allOffers.length}] ${o.number} ${o.name} · ${fmt(o.price_eur)}... `;
         log.scrollTop=log.scrollHeight;
 
         try{
-          const articleId=o.article_id||"";
-          if(!articleId) throw new Error("idArticle ausente tras refrescar vendedor");
-
-          await addArticleToCart(articleId,token,1,o.url);
+          const articleId=o.article_id;
+          await duringCartStep(report,step("Añadiendo"),()=>addArticleToCart(articleId,token,1,o.url));
           ok++;
+          report(step("Añadida"));
           log.textContent += "OK\n";
 
           const saved=loadSellers();
@@ -4401,8 +4439,9 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
           await sleep(jitter(1400,600));
         }catch(e){
           const msg=String(e.message||e);
-          if(e.cartType==="unavailable"){failed++;skippedStale++;log.textContent += `AGOTADA/DESAPARECIDA: ${msg}\n`;continue;}
+          if(e.cartType==="unavailable"){failed++;skippedStale++;report(step("Omitida"));log.textContent += `AGOTADA/DESAPARECIDA: ${msg}\n`;continue;}
           failed++;
+          stopped="Tanda detenida en "+card+" · "+msg;
           log.textContent += `ERROR: ${msg}\n`;
           log.textContent += `\nDetengo esta tanda en la primera incidencia real para no insistir contra Cardmarket.\n`;
           if(/403|429|ANTIBOT/i.test(msg)) log.textContent += `Revisa la web/CAPTCHA antes de seguir.\n`;
@@ -4416,6 +4455,7 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
       saveSmartPlanSession();
       refreshCartPackUi();
 
+      report((stopped||"Tanda de "+seller+" terminada")+" · Añadidas: "+ok+" · Omitidas: "+skippedStale+" · Pendientes: "+(offers.length-ok-skippedStale));
       log.textContent += `\nRESULTADO PACK ${seller}\n`;
       log.textContent += `Añadidas: ${ok}\n`;
       log.textContent += `Desaparecidas/saltadas: ${skippedStale}\n`;
@@ -4433,9 +4473,10 @@ log.textContent += `Cobertura aceptable: ${b.coverage}/${result.targetCount}\n`;
 
       log.textContent += `Revisa el carrito antes de pagar.\n`;
     }catch(e){
+      report("No se pudo completar la tanda de "+seller+" · "+e.message);
       log.textContent += `ERROR CARRITO: ${e.message}\n`;
     }finally{
-      btn.disabled=false;
+      btn.disabled=sellerSelect.disabled=false;
     }
   };
 

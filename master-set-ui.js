@@ -1,4 +1,4 @@
-/* Master Set Manager UI 1.6.1 — integrated with Cardmarket Helper.
+/* Master Set Manager UI 1.6.2 — integrated with Cardmarket Helper.
  * Requires CMMasterData, CMPokeCottageXLSX and the Helper search/cart module.
  */
 (()=>{'use strict';
@@ -60,7 +60,7 @@ const detached=new MutationObserver(()=>{
 });
 detached.observe(document.body,{childList:true,subtree:true});
 const head=el('div');head.style='margin:8px 0;font-size:12px;color:#666';
-head.append(el('span',{},'Master Sets · 1.6.1'));p.append(head);
+head.append(el('span',{},'Master Sets · 1.6.2'));p.append(head);
 const context=el('div');context.style='margin:10px 0;padding:8px;background:#f1f3f5;border-radius:6px;font-size:13px';p.append(context);
 const controls=el('div');controls.style='display:flex;gap:8px;margin:12px 0';const lang=el('select'),tier=el('select');[['es','Español'],['en','Inglés']].forEach(([v,t])=>lang.append(el('option',{value:v},t)));[['master','Master'],['grand','Grand Master']].forEach(([v,t])=>tier.append(el('option',{value:v},t)));lang.value=state.lang;tier.value=state.tier;controls.append(lang,tier);p.append(controls);
 const actions=el('div');actions.style='display:flex;gap:6px;flex-wrap:wrap';const choose=el('button',{type:'button'},'Actualizar CSV TCGCollector'),catalog=el('button',{type:'button'},'Actualizar PokéCottage');const search=el('button',{type:'button',disabled:true},'Buscar faltantes en Cardmarket');actions.append(choose,catalog,search);p.append(actions);
@@ -293,6 +293,7 @@ async function showResponse(response,missing,config,restored){
         for(const [seller,pack] of packs)sellers.append(el('option',{value:seller},seller+' · '+pack.length+' variantes'));
         const cart=el('button',{type:'button'},'Añadir lote al carrito');
         const feedback=el('p');
+        feedback.setAttribute('role','status');
         const preview=el('details');
         const processed=new Set();
         const showPack=()=>{
@@ -306,31 +307,38 @@ async function showResponse(response,missing,config,restored){
           data.selectedSeller=sellers.value;
           persistSession(config,data).catch(e=>setMsg('No se pudo guardar el vendedor: '+e.message));
         };
-        plan.append(sellers,cart,preview,feedback);
+        plan.append(sellers,cart,feedback,preview);
         if(restored?.selectedSeller&&packs.has(restored.selectedSeller))sellers.value=restored.selectedSeller;
         showPack();
         if(restored?.feedback){
           const previous=restored.feedback;
-          feedback.textContent='Último lote · '+previous.seller+' · '+previous.added+' añadidas · '+previous.skipped+' omitidas'+(previous.stopped?' · '+previous.stopped:'');
+          feedback.textContent='Último lote · '+previous.seller+' · Añadidas: '+previous.added+' · Omitidas: '+previous.skipped+(previous.stopped?' · '+previous.stopped:'');
         }
         cart.onclick=async()=>{
           const seller=sellers.value;
           const pack=packs.get(seller);
           const total=pack.reduce((sum,o)=>sum+o.price_eur,0);
           if(!confirm('¿Añadir al carrito '+pack.length+' variantes de '+seller+' por '+amount(total)+' en cartas?'))return;
-          cart.disabled=sellers.disabled=search.disabled=analyze.disabled=shipping.disabled=recoverCart.disabled=calibrate.disabled=true;
-          feedback.textContent='Verificando precios y añadiendo las ofertas exactas…';
+          const controls=[sellers,search,analyze,shipping,recoverCart,calibrate,choose,catalog,lang,tier,document.getElementById('cm-apply-budget')].filter(Boolean);
+          const enabled=controls.filter(control=>!control.disabled);
+          for(const control of enabled)control.disabled=true;
+          cart.disabled=true;
+          feedback.textContent='Esperando turno para añadir el lote de '+seller+'…';
           try{
-            const result=await response.addPack(pack);
+            const result=await response.addPack(pack,text=>{feedback.textContent=text});
             if(!result.stopped)processed.add(seller);
-            data.scan=response.snapshot();
-            data.feedback={seller,...result};
-            await persistSession(config,data);
-            feedback.textContent=result.added+' añadidas · '+result.skipped+' omitidas'+
+            feedback.textContent=seller+' · Añadidas: '+result.added+' · Omitidas: '+result.skipped+
+              (result.remaining?' · Pendientes: '+result.remaining:'')+
               (result.stopped?' · '+result.stopped:'')+
               (result.skipped?' · Las omitidas ya no coincidían con la oferta revisada o estaban agotadas.':'');
+            data.scan=response.snapshot();
+            data.feedback={seller,...result};
+            await persistSession(config,data).catch(e=>setMsg('No se pudo guardar el resultado del lote: '+e.message));
           }catch(e){feedback.textContent='Error: '+e.message}
-          finally{sellers.disabled=search.disabled=analyze.disabled=shipping.disabled=recoverCart.disabled=calibrate.disabled=false;updateCartStatus();showPack()}
+          finally{
+            for(const control of enabled)control.disabled=false;
+            updateCartStatus();showPack();
+          }
         };
       }catch(e){plan.textContent='Error: '+e.message}
       finally{analyze.disabled=false}
@@ -466,7 +474,7 @@ function installTabs(){
   return true;
 }
 function activateMaster(){if(installTabs())showMode?.('master')}
-window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.1'};
+window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.2'};
 if(!installTabs()){
   const observer=new MutationObserver(()=>{
     if(installTabs())observer.disconnect();
