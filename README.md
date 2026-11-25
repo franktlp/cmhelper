@@ -1,6 +1,6 @@
 # Cardmarket Helper
 
-Helper personal para Pokémon TCG en Cardmarket. La versión estable 1.6.2 reúne Wants y Master Sets en una ventana con pestañas.
+Helper personal para Pokémon TCG en Cardmarket. La versión estable 1.6.3 reúne Wants y Master Sets en una ventana con pestañas.
 
 ## Instalación y actualización
 
@@ -19,6 +19,8 @@ La pestaña Wants permite cargar la lista de cartas deseadas. Master Sets detect
 Ambos modos comparten estado mínimo, límites de precio, portes por vendedor y el editor de portes. Master Sets permite buscar ofertas, recalcular el plan y añadir el lote de un vendedor al carrito tras comprobar de nuevo sus ofertas.
 
 Al añadir un lote, junto al botón aparece la carta en curso y el número de cartas añadidas, omitidas y pendientes de esa tanda. Si un paso tarda más de diez segundos, el indicador avisa de la espera.
+
+En Master Sets, selecciona un vendedor y pulsa **Omitir a … y recalcular** para repartir sus variantes entre los demás vendedores con ofertas guardadas. La exclusión se conserva en esa búsqueda y se puede deshacer con **Volver a incluir**. Si una versión anterior marcó una carta tras un rechazo, abre **Recuperar una variante que falta en el carrito**, elige la carta y pulsa **Recuperar solo esta variante**.
 
 Las búsquedas y los planes de Master Sets se conservan durante 24 horas. El panel también se puede abrir desde el carrito. Cambiar el CSV o actualizar la checklist requiere una búsqueda nueva.
 

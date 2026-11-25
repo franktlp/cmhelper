@@ -1,4 +1,4 @@
-/* Master Set Manager UI 1.6.2 — integrated with Cardmarket Helper.
+/* Master Set Manager UI 1.6.3 — integrated with Cardmarket Helper.
  * Requires CMMasterData, CMPokeCottageXLSX and the Helper search/cart module.
  */
 (()=>{'use strict';
@@ -60,7 +60,7 @@ const detached=new MutationObserver(()=>{
 });
 detached.observe(document.body,{childList:true,subtree:true});
 const head=el('div');head.style='margin:8px 0;font-size:12px;color:#666';
-head.append(el('span',{},'Master Sets · 1.6.2'));p.append(head);
+head.append(el('span',{},'Master Sets · 1.6.3'));p.append(head);
 const context=el('div');context.style='margin:10px 0;padding:8px;background:#f1f3f5;border-radius:6px;font-size:13px';p.append(context);
 const controls=el('div');controls.style='display:flex;gap:8px;margin:12px 0';const lang=el('select'),tier=el('select');[['es','Español'],['en','Inglés']].forEach(([v,t])=>lang.append(el('option',{value:v},t)));[['master','Master'],['grand','Grand Master']].forEach(([v,t])=>tier.append(el('option',{value:v},t)));lang.value=state.lang;tier.value=state.tier;controls.append(lang,tier);p.append(controls);
 const actions=el('div');actions.style='display:flex;gap:6px;flex-wrap:wrap';const choose=el('button',{type:'button'},'Actualizar CSV TCGCollector'),catalog=el('button',{type:'button'},'Actualizar PokéCottage');const search=el('button',{type:'button',disabled:true},'Buscar faltantes en Cardmarket');actions.append(choose,catalog,search);p.append(actions);
@@ -229,25 +229,42 @@ async function showResponse(response,missing,config,restored){
     const cartStatus=el('p');
     const recoverCart=el('button',{type:'button'},'He vaciado el carrito: recuperar variantes');
     recoverCart.id='cm-master-recover-cart';
+    const recovery=el('details');
+    recovery.append(el('summary',{},'Recuperar una variante que falta en el carrito'));
+    const variants=el('select');
+    variants.setAttribute('aria-label','Variante para recuperar');
+    const recoverOne=el('button',{type:'button'},'Recuperar solo esta variante');
+    recovery.append(variants,recoverOne);
     const updateCartStatus=()=>{
-      const count=response.cartProcessedCount;
+      const marked=response.cartProcessedVariants;
+      const count=marked.length;
       cartStatus.textContent=count?count+' variantes marcadas como añadidas al carrito anteriormente. Añadirlas no las marca como compradas.':'';
-      cartStatus.hidden=recoverCart.hidden=!count;
+      cartStatus.hidden=recoverCart.hidden=recovery.hidden=!count;
+      variants.replaceChildren();
+      for(const {key,label} of marked){
+        variants.append(el('option',{value:key},label));
+        if(data.feedback?.stopped?.startsWith('Lote detenido en '+label+' · '))variants.value=key;
+      }
     };
-    market.insertBefore(cartStatus,plan);market.insertBefore(recoverCart,plan);
+    market.insertBefore(cartStatus,plan);market.insertBefore(recovery,plan);market.insertBefore(recoverCart,plan);
     updateCartStatus();
-    recoverCart.onclick=async()=>{
+    async function recoverVariants(key){
       if(searchController||shippingController)return;
-      if(!confirm('¿Has retirado del carrito las cartas de esta colección e idioma? Volverán a incluirse en el análisis. Este botón no vacía el carrito de Cardmarket.'))return;
-      recoverCart.disabled=search.disabled=analyze.disabled=shipping.disabled=true;
+      const question=key?'¿Has comprobado que '+variants.selectedOptions[0].textContent+' está fuera del carrito? Volverá a incluirse en el análisis.':
+        '¿Has retirado del carrito las cartas de esta colección e idioma? Volverán a incluirse en el análisis. Este botón no vacía el carrito de Cardmarket.';
+      if(!confirm(question))return;
+      recoverOne.disabled=recoverCart.disabled=search.disabled=analyze.disabled=shipping.disabled=true;
+      market.inert=true;
       try{
-        await response.resetCartProgress();
-        data.scan=response.snapshot();data.analysis=null;data.feedback=null;data.selectedSeller=null;
+        await response.resetCartProgress(key);
+        data.scan=response.snapshot();data.analysis=null;data.feedback=null;data.selectedSeller=null;data.recalculate=true;
         await persistSession(config,data);
-        await showResponse(response,missing,config,{...data,recalculate:true});
+        await showResponse(response,missing,config,data);
       }catch(e){setMsg('No se pudieron recuperar las variantes: '+e.message)}
-      finally{recoverCart.disabled=search.disabled=analyze.disabled=shipping.disabled=false;updateCartStatus()}
-    };
+      finally{market.inert=false;recoverOne.disabled=recoverCart.disabled=search.disabled=analyze.disabled=shipping.disabled=false;updateCartStatus()}
+    }
+    recoverCart.onclick=()=>recoverVariants();
+    recoverOne.onclick=()=>{if(variants.value)return recoverVariants(variants.value)};
 
     refreshShippingView=async()=>{
       response.refreshShipping();
@@ -258,6 +275,24 @@ async function showResponse(response,missing,config,restored){
     };
     const sellerDiagnostics=new Map();
     let restoredAnalysis=restored?.analysis&&!restored.recalculate?response.restoreAnalysis(restored.analysis):null;
+    async function changeSeller(seller,exclude){
+      if(analyze.disabled||searchController||shippingController)return;
+      try{
+        const previous=Object.entries(data.analysis?.best?.selected||{}).filter(([,offer])=>offer.seller===seller);
+        response.setSellerExcluded(seller,exclude);
+        data.scan=response.snapshot();data.analysis=null;data.recalculate=true;data.selectedSeller=null;
+        restoredAnalysis=null;
+        plan.textContent='Recalculando el reparto…';
+        analyze.disabled=true;
+        await persistSession(config,data);
+        await analyze.onclick();
+        if(exclude&&data.analysis){
+          const reassigned=previous.filter(([key])=>data.analysis.best?.selected?.[key]).length;
+          setMsg(seller+' omitido. Variantes de su lote reasignadas a otros vendedores: '+reassigned+' de '+previous.length+'.');
+        }else if(!exclude&&data.analysis)setMsg(seller+' vuelve a participar en el análisis.');
+      }catch(e){setMsg('No se pudo actualizar el plan: '+e.message)}
+      finally{analyze.disabled=false}
+    }
     analyze.onclick=async()=>{
       if(searchController||shippingController)return;
       analyze.disabled=true;
@@ -281,8 +316,19 @@ async function showResponse(response,missing,config,restored){
             if(label)label.textContent=' — '+row.status+(row.detail?' · '+row.detail:'');
           }
         }
-        if(!best?.coverage){plan.textContent=analysis.processedAll?'Este plan ya está procesado para el carrito.':'El análisis no encontró un lote dentro de los límites del Helper.';return}
-        plan.replaceChildren(el('p',{},best.coverage+' variantes recomendadas · '+amount(best.total)+' con portes'));
+        plan.replaceChildren();
+        const restoreButtons=[];
+        for(const seller of response.excludedSellers){
+          const include=el('button',{type:'button'},'Volver a incluir a '+seller);
+          include.onclick=()=>changeSeller(seller,false);
+          restoreButtons.push(include);
+        }
+        if(restoreButtons.length)plan.append(el('p',{},'Vendedores omitidos en este plan'),...restoreButtons);
+        if(!best?.coverage){
+          plan.append(el('p',{},analysis.processedAll?'Este plan ya está procesado para el carrito.':'El análisis no encontró un lote dentro de los límites del Helper.'));
+          return;
+        }
+        plan.append(el('p',{},best.coverage+' variantes recomendadas · '+amount(best.total)+' con portes'));
         const sellers=el('select');
         sellers.setAttribute('aria-label','Vendedor del plan');
         const packs=new Map();
@@ -292,12 +338,15 @@ async function showResponse(response,missing,config,restored){
         }
         for(const [seller,pack] of packs)sellers.append(el('option',{value:seller},seller+' · '+pack.length+' variantes'));
         const cart=el('button',{type:'button'},'Añadir lote al carrito');
+        const omit=el('button',{type:'button'});
+        omit.onclick=()=>changeSeller(sellers.value,true);
         const feedback=el('p');
         feedback.setAttribute('role','status');
         const preview=el('details');
         const processed=new Set();
         const showPack=()=>{
           const pack=packs.get(sellers.value);
+          omit.textContent='Omitir a '+sellers.value+' y recalcular';
           cart.disabled=processed.has(sellers.value)||!!window.CMShippingProbe?.pending();
           preview.replaceChildren(el('summary',{},'Ver cartas del vendedor'));
           for(const o of pack)preview.append(el('div',{},o.number+' · '+o.name+' · '+o.variant+' · '+amount(o.price_eur)));
@@ -307,7 +356,7 @@ async function showResponse(response,missing,config,restored){
           data.selectedSeller=sellers.value;
           persistSession(config,data).catch(e=>setMsg('No se pudo guardar el vendedor: '+e.message));
         };
-        plan.append(sellers,cart,feedback,preview);
+        plan.append(sellers,cart,omit,feedback,preview);
         if(restored?.selectedSeller&&packs.has(restored.selectedSeller))sellers.value=restored.selectedSeller;
         showPack();
         if(restored?.feedback){
@@ -319,7 +368,7 @@ async function showResponse(response,missing,config,restored){
           const pack=packs.get(seller);
           const total=pack.reduce((sum,o)=>sum+o.price_eur,0);
           if(!confirm('¿Añadir al carrito '+pack.length+' variantes de '+seller+' por '+amount(total)+' en cartas?'))return;
-          const controls=[sellers,search,analyze,shipping,recoverCart,calibrate,choose,catalog,lang,tier,document.getElementById('cm-apply-budget')].filter(Boolean);
+          const controls=[sellers,omit,...restoreButtons,search,analyze,shipping,recoverCart,recoverOne,calibrate,choose,catalog,lang,tier,document.getElementById('cm-apply-budget')].filter(Boolean);
           const enabled=controls.filter(control=>!control.disabled);
           for(const control of enabled)control.disabled=true;
           cart.disabled=true;
@@ -474,7 +523,7 @@ function installTabs(){
   return true;
 }
 function activateMaster(){if(installTabs())showMode?.('master')}
-window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.2'};
+window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.3'};
 if(!installTabs()){
   const observer=new MutationObserver(()=>{
     if(installTabs())observer.disconnect();

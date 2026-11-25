@@ -1,6 +1,6 @@
 
 (async () => {
-  const VERSION = "1.6.2";
+  const VERSION = "1.6.3";
   const STORAGE_KEY = "cm_helper_v540_sellers";
   const MARKET_CACHE_KEY = "cm_helper_v44_market_cache";
   const CATALOG_CACHE_KEY = "cm_helper_v540_product_cache";
@@ -1971,11 +1971,13 @@
       return parts.length===3&&contextSets.has(window.CMMasterData.setKey(parts[0]))&&
         languageMatchesWant(parts[1],language)&&contextVariants.has(parts[2]);
     }
-    async function resetCartProgress(){
+    async function resetCartProgress(onlyKey){
       if(masterCartBusy)throw Error("Espera a que termine el lote antes de recuperar las variantes.");
       const attempts=readMasterAttempts();
       let cleared=0;
-      for(const key of Object.keys(attempts))if(belongsToCartContext(key)){delete attempts[key];cleared++}
+      for(const key of Object.keys(attempts)){
+        if(belongsToCartContext(key)&&(onlyKey===undefined||key===onlyKey)){delete attempts[key];cleared++}
+      }
       localStorage.setItem(MASTER_ATTEMPTS,JSON.stringify(attempts));
       refreshShipping();
       return cleared;
@@ -2180,6 +2182,7 @@
     if(restore)issues.push(...(restore.issues||[]));
     const results=[],planSellers=[];
     const staleIds=new Set(restore?.staleIds||[]);
+    const excludedSellers=new Set((restore?.excludedSellers||[]).map(norm).filter(key=>offers.has(key)));
     function refreshShipping(){
       const budget=getCartMaxPrice();
       const attempts=readMasterAttempts();
@@ -2188,7 +2191,7 @@
     for(const [sellerKey,items] of offers){
       const shipping=shippingFor([...items.values()][0].seller,restore?.shipping?.[sellerKey]??saved.get(sellerKey)?.shipping??defaultShipping,overrides);
       const eligible=[...(cartOffers.get(sellerKey)?.values()||[])].filter(o=>!hasMasterAttempt(cartKey(o),attempts));
-      if(eligible.length)planSellers.push({seller:eligible[0].seller,shipping,
+      if(eligible.length&&!excludedSellers.has(sellerKey))planSellers.push({seller:eligible[0].seller,shipping,
         country:saved.get(sellerKey)?.country||eligible.find(o=>o.country)?.country||"",offers:eligible});
       const selected=[];
       let cents=Math.round(shipping*100);
@@ -2207,6 +2210,14 @@
     const shippingChanged=!!restore&&[...offers].some(([key,items])=>
       shippingFor([...items.values()][0].seller,restore.shipping?.[key]??defaultShipping,currentShippingOverrides)!==restore.shipping?.[key]);
     const response={results,checked,issues,stopped,refreshShipping,shippingChanged,
+      get excludedSellers(){return [...excludedSellers].map(key=>offers.get(key).values().next().value.seller)},
+      setSellerExcluded(seller,excluded){
+        if(masterCartBusy)throw Error("Espera a que termine el lote antes de cambiar de vendedor.");
+        const key=norm(seller);
+        if(!offers.has(key))throw Error("El vendedor no aparece en esta búsqueda.");
+        if(excluded)excludedSellers.add(key);else excludedSellers.delete(key);
+        refreshShipping();
+      },
       shippingSellers:()=>{
         const overrides=loadShippingOverrides();
         return [...offers].map(([key,items])=>({
@@ -2231,7 +2242,8 @@
             const v=evaluations.get(JSON.stringify([o.seller,o.key]));
             const selected=best?.selected?.[o.key];
             let status,detail="";
-            if(!o.article_id){
+            if(excludedSellers.has(norm(seller.seller)))status="Vendedor omitido en este plan";
+            else if(!o.article_id){
               status="Sin ID de artículo en esta oferta";
               if(v)detail="Oferta alternativa del mismo vendedor con ID: "+fmt(v.price_eur)+
                 (selected?.seller===o.seller?" · incluida en el plan":" · no incluida en el plan");
@@ -2255,10 +2267,12 @@
           });
           return {seller:seller.seller,rows};
         });
-        return {...analysis,diagnostics};
+        return {...analysis,diagnostics,excludedSellers:[...excludedSellers]};
       },
       restoreAnalysis:saved=>{
         if(!saved)return null;
+        const prior=saved.excludedSellers||[];
+        if(prior.length!==excludedSellers.size||prior.some(key=>!excludedSellers.has(key)))return null;
         const attempts=readMasterAttempts();
         const selected={};
         for(const [key,offer] of Object.entries(saved.best?.selected||{})){
@@ -2287,12 +2301,16 @@
         shipping:Object.fromEntries(results.map(s=>[norm(s.seller),s.shipping])),
         byNumber:[...byNumber].map(([n,paths])=>[n,[...paths]]),
         offers:[...offers.values(),...cartOffers.values()].flatMap(items=>[...items.values()]).map(({verify,...o})=>o),
-        issues,stopped,checked,staleIds:[...staleIds]
+        issues,stopped,checked,staleIds:[...staleIds],excludedSellers:[...excludedSellers]
       }),
       calibrateShipping:options=>navigator.locks?navigator.locks.request("cm-master-cart",()=>calibrateShipping(options)):calibrateShipping(options),
       recoverShippingProbe:()=>navigator.locks?navigator.locks.request("cm-master-cart",recoverProbe):recoverProbe(),
       get cartProcessedCount(){return Object.keys(readMasterAttempts()).filter(belongsToCartContext).length},
-      resetCartProgress:()=>navigator.locks?navigator.locks.request("cm-master-cart",resetCartProgress):resetCartProgress(),
+      get cartProcessedVariants(){
+        const labels=new Map(missing.map(o=>[masterNumber(o.number)+":"+o.variant,cartCardLabel(o)]));
+        return Object.keys(readMasterAttempts()).filter(belongsToCartContext).map(key=>({key,label:labels.get(key.split("|")[2])||key.split("|")[2]}));
+      },
+      resetCartProgress:onlyKey=>navigator.locks?navigator.locks.request("cm-master-cart",()=>resetCartProgress(onlyKey)):resetCartProgress(onlyKey),
       addPack:(pack,onProgress)=>navigator.locks?navigator.locks.request("cm-master-cart",()=>addPack(pack,onProgress)):addPack(pack,onProgress),
       get covered(){return new Set(results.flatMap(s=>s.items.map(o=>o.key))).size}};
     return response;
@@ -2323,6 +2341,7 @@
     async function addPack(pack,onProgress){
         if(masterCartBusy)throw Error("Ya se está añadiendo un lote.");
         if(window.CMShippingProbe?.pending())throw Error("Retira la carta de prueba pendiente antes de añadir un lote.");
+        if(pack.some(o=>excludedSellers.has(norm(o.original?.seller))))throw Error("Este vendedor está omitido en el plan.");
         const allowed=new Set(planSellers.flatMap(s=>s.offers));
         const packKeys=new Set();
         const pending=pack.map(o=>o.original).filter(o=>{
@@ -2351,6 +2370,7 @@
               await duringCartStep(onProgress,step("Añadiendo"),()=>addArticleToCart(o.article_id,token,1,o.url));
               added++;
             }catch(e){
+              if(e.cartType==="seller_refused")clearMasterAttempt(cartKey(o));
               if(e.cartType==="unavailable"){
                 clearMasterAttempt(cartKey(o));staleIds.add(o.article_id);skipped++;
                 onProgress?.(step("Omitida"));
@@ -2485,6 +2505,8 @@
     const resultType=decodeBase64Utf8((xml.querySelector("resultType")?.textContent||"").trim()).trim().toLowerCase();
     const systemText=stripHtmlText(decodeBase64Utf8((xml.querySelector("systemMessage")?.textContent||"").trim()));
     const updatedRows=(xml.querySelector("updatedRows")?.textContent||"").trim();
+    if(/no puedes comprar (?:de|a) este vendedor|you (?:cannot|can['’]t) buy from this seller/i.test(systemText))
+      return {ok:false,type:"seller_refused",message:systemText};
     const unavailable=/art[ií]culo no est[aá] disponible|article is not available|not available/i.test(systemText);
     if(resultType==="error"||resultType.includes("error")||/ha ocurrido un error|error occurred/i.test(systemText))
       return {ok:false,type:unavailable?"unavailable":"cardmarket_error",message:systemText||`Cardmarket devolvió ${resultType||"error"}.`};
