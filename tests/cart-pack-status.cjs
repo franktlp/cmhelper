@@ -46,6 +46,96 @@ async function until(check) {
 const ok = html => ({ ok: true, status: 200, text: async () => html });
 const accepted = () => ok('<result><updatedRows>1</updatedRows></result>');
 
+test('manual lots use one actionable article per variant and respect cart marks, exclusions and limits', async t => {
+  const w = browser(t);
+  await load(w, 'master-set-data-adapter.js');
+  await load(w, 'cardmarket-helper.js');
+  const scan = {language:'es', listPath, missing:offers, catalog:offers, shipping:{sellera:2.25},
+    offers:[{...offers[0], article_id:'', price:0.01, price_eur:0.01}, ...offers], staleIds:['101'],
+    byNumber:offers.map((o,i)=>[String(i+1),[o.url]])};
+  const response=await w.CMHelperSearchMasterOffers({...scan,restore:scan});
+  const get=()=>response.sellerPack('SellerA');
+  assert.deepEqual(Array.from(get().pack,o=>o.article_id),['100','102']);
+  assert.equal(get().cardCost,0.04);
+  w.document.querySelector('#cm-cart-max-price').value='2.27';
+  assert.equal(get().pack.length,1);
+  assert.equal(get().omitted.get('fuera del presupuesto con portes'),1);
+  w.localStorage.setItem('cm_master_cart_attempts_v1',JSON.stringify({[offers[0].set+'|Spanish|1:holo']:Date.now()}));
+  assert.deepEqual(Array.from(get().pack,o=>o.article_id),['102']);
+  w.document.querySelector('#cm-card-max-price').value='0.01';
+  assert.equal(get().pack.length,0);
+  response.setSellerExcluded('SellerA',true);
+  assert.equal(get().omitted.get('vendedor omitido'),3);
+});
+
+test('the shipping editor prepares all 81 variants from a seller outside the smart plan and replans the remaining cards', async t => {
+  const w=browser(t);
+  await load(w,'master-set-data-adapter.js');
+  await load(w,'cardmarket-helper.js');
+  const data=w.CMMasterData, set=offers[0].set;
+  const entries=Array.from({length:82},(_,i)=>({...offers[0],name:'Card '+(i+1),
+    number:String(i+1).padStart(3,'0')+'/128',language:'all'}));
+  const byNumber=entries.map((o,i)=>[String(i+1),[listUrl+'/Test-'+(i+1)]]);
+  const savedOffers=entries.flatMap((o,i)=>{
+    const base={...o,key:(i+1)+':holo',url:byNumber[i][1][0],language:'Spanish'};
+    const other={...base,seller:'Other',price:0.01,price_eur:0.01,article_id:String(2000+i)};
+    const price=i<18?0.03:0.02;
+    return i===81?[other]:[other,{...base,seller:'Chosen',price,price_eur:price,article_id:String(1000+i)}];
+  });
+  w.localStorage.setItem('cm_helper_shipping_overrides_v1',JSON.stringify({chosen:{value:2.25,source:'cart-observed'}}));
+  const scan={mappingVersion:4,createdAt:Date.now(),language:'es',listPath,missing:entries,catalog:entries,
+    byNumber,offers:savedOffers,shipping:{chosen:2.25,other:2},checked:82,issues:[]};
+  const response=await w.CMHelperSearchMasterOffers({...scan,restore:scan});
+  const analysis=await response.analyze();
+  assert.deepEqual(Array.from(analysis.best.chosen),['Other']);
+  await data.storeVerifiedCatalog(set,entries,{source:'fixture'});
+  await data.importCollectionFile({name:'fixture.csv',text:async()=>'Expansion,Card number,Card variant,Card language,Quantity\nOther,1,Normal,Spanish,1'});
+  await data.saveSearch(set,'es',JSON.parse(JSON.stringify({scan,analysis,
+    inventoryUpdatedAt:(await data.getSnapshot()).updatedAt,catalogUpdatedAt:(await data.getCatalog(set)).updatedAt})));
+  w.__cmMasterRegistry={sets:[{id:set,cardmarketSlugs:['30th-Celebration'],source:{url:'fixture'}}]};
+  await load(w,'master-set-ui.js');
+  w.CMMasterUI.mount();
+  const button=label=>[...w.document.querySelectorAll('#cm-master-ui button')].find(b=>b.textContent===label);
+  await until(()=>button('Omitir a Other y recalcular'));
+  let reads=0;
+  const added=[];
+  w.fetch=async(url,options)=>{
+    if(options.method==='POST'){
+      added.push(Object.keys(JSON.parse(options.body.get('idArticle')))[0]);
+      return accepted();
+    }
+    reads++;
+    const i=Number(new URL(url).pathname.split('-').pop())-1;
+    if(i===80)return ok('<body></body>'); // Last variant is no longer available from Chosen.
+    return ok('<div class="article-row" data-article-id="'+(1000+i)+'"><a href="/es/Users/Chosen">Chosen</a>'+
+      '<i title="Español"></i><div class="article-condition"><span class="badge">NM</span></div>'+
+      '<div class="price-container"><b class="fw-bold">'+(i<18?'0,03':'0,02')+' €</b></div></div>');
+  };
+  button('Editar portes').click();
+  const otherPostage=w.document.querySelector('[data-seller="Other"]');
+  otherPostage.value='2.10';otherPostage.dispatchEvent(new w.Event('input',{bubbles:true}));
+  const prepare=w.document.querySelector('[data-seller="Chosen"]').closest('tr').querySelector('.cm-prepare-pack');
+  assert.equal(prepare.textContent,'Guardar y preparar lote');
+  prepare.click();
+  assert.equal(JSON.parse(w.localStorage.getItem('cm_helper_shipping_overrides_v1')).other.value,2.10);
+  const panel=w.document.querySelector('#cm-master-ui');
+  assert.match(panel.textContent,/81 de 81 variantes para añadir/);
+  assert.match(panel.textContent,/1,80.*porte observado 2,25.*4,05/);
+  const add=button('Añadir lote de Chosen al carrito');
+  w.confirm=()=>false;
+  await add.onclick();
+  assert.equal(reads,0);
+  w.confirm=()=>true;
+  await add.onclick();
+  assert.equal(reads,81);
+  assert.equal(new Set(added).size,80);
+  assert.ok(added.every(id=>Number(id)>=1000&&Number(id)<1080));
+  const saved=await data.getSearch(set,'es');
+  assert.equal(saved.feedback.added,80);assert.equal(saved.feedback.skipped,1);
+  assert.deepEqual(Object.keys(saved.analysis.best.selected).sort(),['81:holo','82:holo']);
+  assert.equal(saved.analysis.best.chosen[0],'Other');
+});
+
 test('Wants shows the active card before the cart answers and preserves the batch summary', async t => {
   const w = browser(t);
   w.localStorage.setItem('cm_helper_smart_plan_v5', JSON.stringify({ best: { selected: offers } }));

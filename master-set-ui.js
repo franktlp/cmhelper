@@ -1,4 +1,4 @@
-/* Master Set Manager UI 1.6.3 — integrated with Cardmarket Helper.
+/* Master Set Manager UI 1.6.4 — integrated with Cardmarket Helper.
  * Requires CMMasterData, CMPokeCottageXLSX and the Helper search/cart module.
  */
 (()=>{'use strict';
@@ -60,7 +60,7 @@ const detached=new MutationObserver(()=>{
 });
 detached.observe(document.body,{childList:true,subtree:true});
 const head=el('div');head.style='margin:8px 0;font-size:12px;color:#666';
-head.append(el('span',{},'Master Sets · 1.6.3'));p.append(head);
+head.append(el('span',{},'Master Sets · 1.6.4'));p.append(head);
 const context=el('div');context.style='margin:10px 0;padding:8px;background:#f1f3f5;border-radius:6px;font-size:13px';p.append(context);
 const controls=el('div');controls.style='display:flex;gap:8px;margin:12px 0';const lang=el('select'),tier=el('select');[['es','Español'],['en','Inglés']].forEach(([v,t])=>lang.append(el('option',{value:v},t)));[['master','Master'],['grand','Grand Master']].forEach(([v,t])=>tier.append(el('option',{value:v},t)));lang.value=state.lang;tier.value=state.tier;controls.append(lang,tier);p.append(controls);
 const actions=el('div');actions.style='display:flex;gap:6px;flex-wrap:wrap';const choose=el('button',{type:'button'},'Actualizar CSV TCGCollector'),catalog=el('button',{type:'button'},'Actualizar PokéCottage');const search=el('button',{type:'button',disabled:true},'Buscar faltantes en Cardmarket');actions.append(choose,catalog,search);p.append(actions);
@@ -181,7 +181,7 @@ async function showResponse(response,missing,config,restored){
       response.checked+'/'+missing.length+' revisadas · '+response.covered+' con oferta en presupuesto';
     market.append(el('p',{},'Primera página de ofertas por variante. Portes guardados por vendedor o estimados por el Helper.'));
     const shipping=el('button',{type:'button'},'Editar portes');
-    shipping.onclick=()=>window.CMHelperEditShipping(response.shippingSellers());
+    shipping.onclick=()=>window.CMHelperEditShipping(response.shippingSellers(),prepareSellerPack);
     const analyze=el('button',{type:'button',disabled:!response.covered},'Análisis inteligente');
     const plan=el('div');
     market.append(analyze,shipping,plan);
@@ -275,6 +275,53 @@ async function showResponse(response,missing,config,restored){
     };
     const sellerDiagnostics=new Map();
     let restoredAnalysis=restored?.analysis&&!restored.recalculate?response.restoreAnalysis(restored.analysis):null;
+    async function submitPack(seller,pack,feedback,question,direct=false){
+      if(!confirm(question))return;
+      const controls=[...plan.querySelectorAll('button,select'),search,analyze,shipping,recoverCart,recoverOne,
+        calibrate,choose,catalog,lang,tier,document.getElementById('cm-apply-budget')];
+      const enabled=controls.filter(control=>control&&!control.disabled);
+      for(const control of enabled)control.disabled=true;
+      feedback.textContent='Esperando turno para añadir el lote de '+seller+'…';
+      try{
+        const result=await response.addPack(pack,text=>{feedback.textContent=text});
+        feedback.textContent=seller+' · Añadidas: '+result.added+' · Omitidas: '+result.skipped+
+          (result.remaining?' · Pendientes: '+result.remaining:'')+(result.stopped?' · '+result.stopped:'')+
+          (result.skipped?' · Las omitidas ya no coincidían con la oferta revisada o estaban agotadas.':'');
+        data.scan=response.snapshot();
+        data.feedback={seller,...result};
+        if(direct){data.analysis=null;data.recalculate=true}
+        await persistSession(config,data).catch(e=>setMsg('No se pudo guardar el resultado del lote: '+e.message));
+        return result;
+      }catch(e){feedback.textContent='Error: '+e.message}
+      finally{for(const control of enabled)control.disabled=false;updateCartStatus()}
+    }
+    function prepareSellerPack(seller){
+      if(!plan.isConnected||shipping.disabled)throw Error('Vuelve a abrir el editor desde la búsqueda actual.');
+      restoredAnalysis=null;
+      const lot=response.sellerPack(seller);
+      const total=lot.cardCost+lot.shipping;
+      const cardList=el('details');
+      cardList.append(el('summary',{},'Ver las '+lot.pack.length+' variantes del lote'));
+      for(const o of lot.pack)cardList.append(el('div',{},o.number+' · '+o.name+' · '+o.variant+' · '+amount(o.price_eur)));
+      const add=el('button',{type:'button',disabled:!lot.pack.length||!!window.CMShippingProbe?.pending()},'Añadir lote de '+seller+' al carrito');
+      const feedback=el('p');feedback.setAttribute('role','status');
+      plan.replaceChildren(el('p',{},seller+' · '+lot.pack.length+' de '+lot.found+' variantes para añadir'));
+      for(const [reason,count] of lot.omitted)plan.append(el('div',{},count+' · '+reason));
+      if(lot.pack.length)plan.append(el('p',{},'Cartas '+amount(lot.cardCost)+' + '+lot.status.toLowerCase()+' '+amount(lot.shipping)+' = '+amount(total)),cardList);
+      plan.append(add,feedback);
+      plan.scrollIntoView?.({block:'nearest'});
+      add.onclick=async()=>{
+        const latest=response.sellerPack(seller);
+        if(latest.shipping!==lot.shipping||latest.pack.length!==lot.pack.length||
+           latest.pack.some((o,i)=>o.original!==lot.pack[i].original)){
+          prepareSellerPack(seller);setMsg('El lote ha cambiado. Revisa las variantes y el importe actualizados.');return;
+        }
+        const question='¿Añadir '+lot.pack.length+' variantes de '+seller+' por '+amount(lot.cardCost)+
+          ' en cartas? Con el porte indicado de '+amount(lot.shipping)+', el total previsto es '+amount(total)+'.';
+        const result=await submitPack(seller,lot.pack,feedback,question,true);
+        if(result){setMsg(feedback.textContent);await analyze.onclick()}
+      };
+    }
     async function changeSeller(seller,exclude){
       if(analyze.disabled||searchController||shippingController)return;
       try{
@@ -296,6 +343,7 @@ async function showResponse(response,missing,config,restored){
     analyze.onclick=async()=>{
       if(searchController||shippingController)return;
       analyze.disabled=true;
+      shipping.disabled=true;
       plan.textContent='Calculando el mejor reparto…';
       try{
         const analysis=restoredAnalysis||await response.analyze();
@@ -367,30 +415,12 @@ async function showResponse(response,missing,config,restored){
           const seller=sellers.value;
           const pack=packs.get(seller);
           const total=pack.reduce((sum,o)=>sum+o.price_eur,0);
-          if(!confirm('¿Añadir al carrito '+pack.length+' variantes de '+seller+' por '+amount(total)+' en cartas?'))return;
-          const controls=[sellers,omit,...restoreButtons,search,analyze,shipping,recoverCart,recoverOne,calibrate,choose,catalog,lang,tier,document.getElementById('cm-apply-budget')].filter(Boolean);
-          const enabled=controls.filter(control=>!control.disabled);
-          for(const control of enabled)control.disabled=true;
-          cart.disabled=true;
-          feedback.textContent='Esperando turno para añadir el lote de '+seller+'…';
-          try{
-            const result=await response.addPack(pack,text=>{feedback.textContent=text});
-            if(!result.stopped)processed.add(seller);
-            feedback.textContent=seller+' · Añadidas: '+result.added+' · Omitidas: '+result.skipped+
-              (result.remaining?' · Pendientes: '+result.remaining:'')+
-              (result.stopped?' · '+result.stopped:'')+
-              (result.skipped?' · Las omitidas ya no coincidían con la oferta revisada o estaban agotadas.':'');
-            data.scan=response.snapshot();
-            data.feedback={seller,...result};
-            await persistSession(config,data).catch(e=>setMsg('No se pudo guardar el resultado del lote: '+e.message));
-          }catch(e){feedback.textContent='Error: '+e.message}
-          finally{
-            for(const control of enabled)control.disabled=false;
-            updateCartStatus();showPack();
-          }
+          const result=await submitPack(seller,pack,feedback,'¿Añadir al carrito '+pack.length+' variantes de '+seller+' por '+amount(total)+' en cartas?');
+          if(result&&!result.stopped)processed.add(seller);
+          showPack();
         };
       }catch(e){plan.textContent='Error: '+e.message}
-      finally{analyze.disabled=false}
+      finally{analyze.disabled=shipping.disabled=false}
     };
     for(const seller of response.results){
       const details=el('details');
@@ -523,7 +553,7 @@ function installTabs(){
   return true;
 }
 function activateMaster(){if(installTabs())showMode?.('master')}
-window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.3'};
+window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.4'};
 if(!installTabs()){
   const observer=new MutationObserver(()=>{
     if(installTabs())observer.disconnect();

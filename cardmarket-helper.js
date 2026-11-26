@@ -1,6 +1,6 @@
 
 (async () => {
-  const VERSION = "1.6.3";
+  const VERSION = "1.6.4";
   const STORAGE_KEY = "cm_helper_v540_sellers";
   const MARKET_CACHE_KEY = "cm_helper_v44_market_cache";
   const CATALOG_CACHE_KEY = "cm_helper_v540_product_cache";
@@ -2183,6 +2183,13 @@
     const results=[],planSellers=[];
     const staleIds=new Set(restore?.staleIds||[]);
     const excludedSellers=new Set((restore?.excludedSellers||[]).map(norm).filter(key=>offers.has(key)));
+    function sellerPostage(key,seller,overrides){
+      const entry=overrides[key];
+      return {
+        shipping:shippingFor(seller,restore?.shipping?.[key]??saved.get(key)?.shipping??defaultShipping,overrides),
+        status:entry?(String(entry.source||"").startsWith("cart-")?"Porte observado":"Porte manual"):"Estimado"
+      };
+    }
     function refreshShipping(){
       const budget=getCartMaxPrice();
       const attempts=readMasterAttempts();
@@ -2221,11 +2228,41 @@
       shippingSellers:()=>{
         const overrides=loadShippingOverrides();
         return [...offers].map(([key,items])=>({
-        seller:[...items.values()][0].seller,country:saved.get(key)?.country||"",
-        status:overrides[key]?(String(overrides[key].source||"").startsWith("cart-")?"Porte observado":"Porte manual"):"Estimado",
-        shipping:shippingFor([...items.values()][0].seller,restore?.shipping?.[key]??saved.get(key)?.shipping??defaultShipping,overrides),
+        seller:items.values().next().value.seller,country:saved.get(key)?.country||"",
+        ...sellerPostage(key,items.values().next().value.seller,overrides),
         wantsCount:items.size,wantsValue:[...items.values()].reduce((sum,o)=>sum+o.price_eur,0)
       }))},
+      sellerPack:seller=>{
+        const key=norm(seller),items=offers.get(key);
+        if(!items)throw Error("El vendedor no aparece en esta búsqueda.");
+        const postage=sellerPostage(key,seller,loadShippingOverrides());
+        const pack=[],omitted=new Map();
+        const omit=reason=>omitted.set(reason,(omitted.get(reason)||0)+1);
+        const attempts=readMasterAttempts();
+        const buyable=cartOffers.get(key);
+        const candidates=[];
+        const priceInput=$("#cm-card-max-price").value.trim().replace(",",".");
+        const maxPrice=Math.min(cardMax,priceInput===""?Infinity:Number(priceInput));
+        for(const [variant,offer] of items){
+          const article=buyable?.get(variant);
+          if(excludedSellers.has(key))omit("vendedor omitido");
+          else if(hasMasterAttempt(cartKey(offer),attempts))omit("ya procesadas para el carrito");
+          else if(!article)omit("sin ID de artículo");
+          else if(staleIds.has(article.article_id))omit("oferta desactualizada");
+          else if(!(article.price_eur<=maxPrice))omit("superan el máximo por carta");
+          else candidates.push(article);
+        }
+        const budget=getCartMaxPrice();
+        const cardBudget=budget===null?Infinity:Math.round(budget*100)-Math.round(postage.shipping*100);
+        let cents=0;
+        for(const article of candidates.sort((a,b)=>a.price_eur-b.price_eur)){
+          const price=Math.round(article.price_eur*100);
+          if(cents+price>cardBudget){omit("fuera del presupuesto con portes");continue}
+          cents+=price;
+          pack.push({...article,original:article});
+        }
+        return {seller,pack,found:items.size,cardCost:cents/100,...postage,omitted};
+      },
       analyze:async()=>{
         await sleep(0);
         refreshShipping();
@@ -2342,12 +2379,12 @@
         if(masterCartBusy)throw Error("Ya se está añadiendo un lote.");
         if(window.CMShippingProbe?.pending())throw Error("Retira la carta de prueba pendiente antes de añadir un lote.");
         if(pack.some(o=>excludedSellers.has(norm(o.original?.seller))))throw Error("Este vendedor está omitido en el plan.");
-        const allowed=new Set(planSellers.flatMap(s=>s.offers));
+        const attempts=readMasterAttempts();
         const packKeys=new Set();
         const pending=pack.map(o=>o.original).filter(o=>{
-          if(!allowed.has(o))return false;
+          if(!o||cartOffers.get(norm(o.seller))?.get(o.key)!==o)return false;
           const key=cartKey(o);
-          if(hasMasterAttempt(key)||packKeys.has(key)||staleIds.has(o.article_id))return false;
+          if(hasMasterAttempt(key,attempts)||packKeys.has(key)||staleIds.has(o.article_id))return false;
           packKeys.add(key);
           return true;
         });
@@ -3839,7 +3876,7 @@
 
     openShippingEditor(sellers,"Wants");
   };
-  function openShippingEditor(sellers,mode="Master Sets"){
+  function openShippingEditor(sellers,mode="Master Sets",preparePack){
     if(!sellers.length)throw Error("No hay vendedores que mostrar.");
     const existing = document.getElementById("cm-shipping-editor");
     if (existing) existing.remove();
@@ -3929,6 +3966,9 @@
     }
     function updateCount(){
       editor.querySelector('#cm-ship-count').textContent=filtered.length+' de '+records.length+' vendedores · '+dirty.size+' modificados';
+      for(const button of tbody.querySelectorAll('.cm-prepare-pack')){
+        button.textContent=dirty.size?'Guardar y preparar lote':'Preparar lote';
+      }
     }
     function renderRows(){
       const pages=Math.max(1,Math.ceil(filtered.length/PAGE_SIZE));
@@ -3940,7 +3980,7 @@
         const s=record.seller;
         const cell='padding:6px 8px;border-bottom:1px solid #ddd';
         return `<tr>
-          <td style="${cell}">${escape(s.seller)}</td>
+          <td style="${cell}">${escape(s.seller)}${preparePack?`<br><button type="button" class="cm-prepare-pack" data-record="${record.index}">Preparar lote</button>`:''}</td>
           <td style="${cell};text-align:center">${escape(s.country||'??')}</td>
           <td style="${cell};text-align:center">${escape(s.status||'COMPLETE')}</td>
           <td style="${cell};text-align:right">${Number(s.wantsCount)||0}</td>
@@ -3982,7 +4022,9 @@
       if(shipping(record)!==record.initial)dirty.add(record);else dirty.delete(record);
       input.setCustomValidity('');updateCount();
     });
-    tbody.addEventListener('change',event=>{if(event.target.matches('.cm-ship-input'))filterRows(false)});
+    tbody.addEventListener('change',event=>{
+      if(event.target.matches('.cm-ship-input')&&(edited.checked||order.value.startsWith('shipping-')))filterRows(false);
+    });
     editor.querySelector('#cm-ship-prev').onclick=()=>{pageIndex--;renderRows()};
     editor.querySelector('#cm-ship-next').onclick=()=>{pageIndex++;renderRows()};
     editor.querySelector('#cm-ship-clear').onclick=()=>{search.value='';country.value='';edited.checked=false;filterRows();search.focus()};
@@ -3990,7 +4032,7 @@
 
     editor.querySelector("#cm-ship-cancel").onclick = () => editor.remove();
 
-    editor.querySelector("#cm-ship-save").onclick = () => {
+    function finish(seller){
       const changes=[];
       // The active input may not have blurred yet when Save is clicked.
       for(const input of tbody.querySelectorAll('.cm-ship-input')){
@@ -4009,14 +4051,22 @@
         changes.push({seller:record.seller.seller,value});
       }
       try{
-        if(changes.length)saveShippingOverrides(changes);
+        if(changes.length)saveShippingOverrides(changes,{notify:!seller});
+        if(seller)preparePack(seller);
         editor.remove();
-        try{refreshCartPackUi()}catch{}
-        $("#cm-log").textContent="Portes guardados. Puedes recalcular el plan con estos importes.";
-      }catch(e){$("#cm-log").textContent="No se pudieron guardar los portes: "+e.message}
-    };
+        if(changes.length){
+          try{refreshCartPackUi()}catch{}
+          $("#cm-log").textContent="Portes guardados. Puedes recalcular el plan con estos importes.";
+        }
+      }catch(e){editor.querySelector('#cm-ship-count').textContent=e.message}
+    }
+    editor.querySelector("#cm-ship-save").onclick=()=>finish();
+    tbody.addEventListener('click',event=>{
+      const button=event.target.closest('.cm-prepare-pack');
+      if(button)finish(records[Number(button.dataset.record)].seller.seller);
+    });
   }
-  window.CMHelperEditShipping=sellers=>openShippingEditor(sellers);
+  window.CMHelperEditShipping=(sellers,preparePack)=>openShippingEditor(sellers,"Master Sets",preparePack);
 
 
   let lastSmartPlan = null;
