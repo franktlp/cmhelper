@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cardmarket Helper BETA Master Sets
 // @namespace    https://github.com/franktlp/cmhelper/beta-master-sets
-// @version      1.4.26-beta
+// @version      1.4.27-beta
 // @description  Carga automaticamente la ultima version del Cardmarket Helper desde GitHub
 // @author       franktlp
 // @match        https://www.cardmarket.com/*/Pokemon/*
@@ -43,7 +43,8 @@
     'cardmarket-helper.js':RELEASE,
     'master-set-data-adapter.js':RELEASE,
     'master-set-registry.json':RELEASE,
-    'master-set-ui.js':RELEASE,
+    'master-set-ui.js':'ac77edda3ba1ad60956af783c6668fa18ec46ccf',
+    'seller-deals.js':'ac77edda3ba1ad60956af783c6668fa18ec46ccf',
     'pokecottage-xlsx-adapter.js':RELEASE
   };
   async function load(name,label){
@@ -75,6 +76,7 @@
       page.__cmMasterRegistry=registry;
       try { await load('pokecottage-xlsx-adapter.js','PokéCottage XLSX'); }
       catch(e) { console.warn('Lector XLSX no disponible; la interfaz seguirá funcionando',e); }
+      window.CMHelperLoadSeller=()=>load('seller-deals.js','Vendedor');
       await load('master-set-ui.js','master UI');
     }catch(e){console.warn('Master Set beta no se pudo cargar',e)}
   }catch(e){
