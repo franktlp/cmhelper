@@ -330,7 +330,7 @@ function installTabs(){
   const sellerTab=el('button',{id:'cm-seller-tab',type:'button',role:'tab'},'Vendedor');
   sellerTab.setAttribute('aria-controls','cm-seller-host');
   nav.append(wantsTab,masterTab);
-  if(window.CMSellerDeals)nav.append(sellerTab);
+  if(window.CMSellerDeals||window.CMHelperLoadSeller)nav.append(sellerTab);
   nav.append(close);
   const shared=el('div',{id:'cm-shared-controls'});
   shared.style='display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:8px;background:#f1f3f5;border-radius:6px;margin-bottom:10px';
@@ -354,15 +354,28 @@ function installTabs(){
   const deals=el('section',{id:'cm-seller-host',role:'tabpanel',hidden:true});
   deals.setAttribute('aria-labelledby',sellerTab.id);
   body.append(nav,shared,settings,wants,host,deals);
+  let loadingSeller=false;
+  async function openSeller(){
+    if(loadingSeller||deals.childElementCount)return;
+    loadingSeller=true;
+    deals.textContent='Cargando Vendedor…';
+    try{
+      if(!window.CMSellerDeals)await window.CMHelperLoadSeller();
+      deals.replaceChildren();
+      window.CMSellerDeals.mount(deals);
+    }catch(error){
+      console.warn('Vendedor no disponible',error);
+      deals.textContent='No se pudo cargar Vendedor. Pulsa su pestaña para reintentar.';
+    }finally{loadingSeller=false}
+  }
   showMode=mode=>{
-    const master=mode==='master', seller=mode==='seller'&&!!window.CMSellerDeals;
-    if(!seller)state.mode=master?'master':'wants';
-    save();
+    const master=mode==='master', seller=mode==='seller'&&sellerTab.parentElement===nav;
+    if(!seller){state.mode=master?'master':'wants';save()}
     deals.hidden=!seller;
     shared.style.display=seller?"none":"flex";
     settings.hidden=seller;
     wants.hidden=master||seller;
-    if(seller&&!deals.childElementCount)window.CMSellerDeals.mount(deals);
+    if(seller)openSeller();
     host.hidden=!master;
     for(const [tab,active] of [[wantsTab,!master&&!seller],[masterTab,master],[sellerTab,seller]]){
       tab.setAttribute('aria-selected',String(active));
