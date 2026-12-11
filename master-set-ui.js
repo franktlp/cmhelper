@@ -327,7 +327,11 @@ function installTabs(){
   wants.setAttribute('aria-labelledby',wantsTab.id);
   const close=el('button',{type:'button',onclick:()=>wants.querySelector('#cm-close')?.click()},'Cerrar');
   close.style='margin-left:auto';
-  nav.append(wantsTab,masterTab,close);
+  const sellerTab=el('button',{id:'cm-seller-tab',type:'button',role:'tab'},'Vendedor');
+  sellerTab.setAttribute('aria-controls','cm-seller-host');
+  nav.append(wantsTab,masterTab);
+  if(window.CMSellerDeals)nav.append(sellerTab);
+  nav.append(close);
   const shared=el('div',{id:'cm-shared-controls'});
   shared.style='display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:8px;background:#f1f3f5;border-radius:6px;margin-bottom:10px';
   for(const id of ['cm-condition','cm-card-max-price','cm-cart-max-price','cm-default-ship']){
@@ -347,14 +351,20 @@ function installTabs(){
   settings.append(extras);
   const host=el('section',{id:'cm-master-host',role:'tabpanel',hidden:true});
   host.setAttribute('aria-labelledby',masterTab.id);
-  body.append(nav,shared,settings,wants,host);
+  const deals=el('section',{id:'cm-seller-host',role:'tabpanel',hidden:true});
+  deals.setAttribute('aria-labelledby',sellerTab.id);
+  body.append(nav,shared,settings,wants,host,deals);
   showMode=mode=>{
-    const master=mode==='master';
-    state.mode=master?'master':'wants';
+    const master=mode==='master', seller=mode==='seller'&&!!window.CMSellerDeals;
+    if(!seller)state.mode=master?'master':'wants';
     save();
-    wants.hidden=master;
+    deals.hidden=!seller;
+    shared.style.display=seller?"none":"flex";
+    settings.hidden=seller;
+    wants.hidden=master||seller;
+    if(seller&&!deals.childElementCount)window.CMSellerDeals.mount(deals);
     host.hidden=!master;
-    for(const [tab,active] of [[wantsTab,!master],[masterTab,master]]){
+    for(const [tab,active] of [[wantsTab,!master&&!seller],[masterTab,master],[sellerTab,seller]]){
       tab.setAttribute('aria-selected',String(active));
       tab.tabIndex=active?0:-1;
       tab.style='padding:7px 14px;border:1px solid #23304a;border-radius:5px;cursor:pointer;background:'+(active?'#23304a;color:#fff':'#fff;color:#23304a');
@@ -362,11 +372,13 @@ function installTabs(){
     if(master)mount();
   };
   wantsTab.onclick=()=>showMode('wants');
+  sellerTab.onclick=()=>showMode('seller');
   masterTab.onclick=()=>showMode('master');
   nav.onkeydown=e=>{
     if(!['ArrowLeft','ArrowRight'].includes(e.key)||!e.target.matches('[role="tab"]'))return;
     e.preventDefault();
-    const next=e.target===wantsTab?masterTab:wantsTab;
+    const tabs=[...nav.querySelectorAll('[role=tab]')];
+    const next=tabs[(tabs.indexOf(e.target)+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];
     next.click();next.focus();
   };
   document.getElementById('cm-master-launch')?.remove();
@@ -382,3 +394,4 @@ if(!installTabs()){
   observer.observe(document.documentElement,{childList:true,subtree:true});
 }
 })();
+
