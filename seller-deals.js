@@ -39,7 +39,7 @@
       const url = new URL(a?.getAttribute('href')||'/',location.origin);
       const path = url.origin===location.origin && /^\/\w+\/Pokemon\/Products\/Singles\/[^/]+\/[^/]+/.test(url.pathname)?url.pathname:'';
       const name = a?.textContent.trim() || path.split('/').pop() || 'Carta sin identificar';
-      return {...parse(row),path,name,id:row.id};
+      return {...parse(row),path,name,id:row.id,article:window.CMSellerCart?.articleId(row)||''};
     });
   }
   function reference(doc,item,seller) {
@@ -52,15 +52,67 @@
       others.set(who,Math.min(others.get(who)??Infinity,offer.cents));
     }
     const prices = [...others.values()].sort((a,b)=>a-b);
-    return {count:prices.length,ref:prices.length>=3?prices[1]:null};
+    const image=doc.querySelector('meta[property="og:image"],meta[name="twitter:image"]')?.getAttribute('content')||
+      doc.querySelector('.product-image img, img[itemprop="image"], .card-image img')?.getAttribute('src');
+    const thumbnail=/^https:\/\/(?:[a-z0-9.-]+\.)?(?:cardmarket\.com|cardmarket-cdn\.com|cmkt-image\.prd\.s3\.eu-central-1\.amazonaws\.com|cloudfront\.net)\//i.test(image)?image:'';
+    return {thumbnail,min:prices[0],count:prices.length,ref:prices.length>=3?prices[1]:null};
   }
   async function read(url,signal) {
-    const res = await fetch(url,{credentials:'same-origin',signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});
+    const res = await fetch(url,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});
     if(!res.ok)throw Error('HTTP '+res.status);
     const html = await res.text();
     if(/just a moment|verify you are human|checking your browser|cf-chl-|<title>[^<]*captcha/i.test(html))throw Error('Verificación de Cardmarket');
     if(res.url && new URL(res.url).pathname.toLowerCase()!==new URL(url).pathname.toLowerCase())throw Error('Redirección inesperada');
     return new DOMParser().parseFromString(html,'text/html');
+  }
+  // Reload the exact seller page. Never substitute another stock row.
+  async function verifyOffer(o,seller){
+    const signal=new AbortController().signal;
+    const url=new URL(o.page);
+    if(url.origin!==location.origin||sellerName(url.pathname).toLowerCase()!==seller.toLowerCase())
+      throw Error('Vendedor incorrecto.');
+    const sellerDoc=await read(url.href,signal);
+    const fresh=inventory(sellerDoc).filter(x=>x.path===o.path&&x.key===o.key&&x.cents===o.cents&&
+      (!o.article||x.article===o.article));
+    if(!o.key||fresh.length!==1)throw Error('Oferta cambiada, agotada o ambigua. Repite el análisis.');
+    if(fresh[0].article)return fresh[0].article;
+    // Some lists omit the article ID. Resolve only a unique exact match on the product page.
+    const doc=await read(o.marketUrl,signal);
+    const matches=[...doc.querySelectorAll('.article-row')].filter(row=>{
+      const who=sellerName(row.querySelector('a[href*="/Users/"]')?.getAttribute('href')||'');
+      const current=parse(row);
+      return who.toLowerCase()===seller.toLowerCase()&&current.key===o.key&&current.cents===o.cents;
+    });
+    if(matches.length!==1)throw Error('No se pudo identificar una única oferta del vendedor.');
+    return window.CMSellerCart.articleId(matches[0]);
+  }
+  const clean=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const number=x=>String(x||'').split('/')[0].trim().toUpperCase().replace(/^([A-Z]*)0+(?=\d)/,'$1');
+  function collectionIndex(entries){
+    const sets=new Map();
+    for(const entry of entries){
+      if(!(entry.quantity>0))continue;
+      const key=clean(entry.set);
+      if(!sets.has(key))sets.set(key,new Map());
+      const set=sets.get(key),n=number(entry.number);
+      if(!set.has(n))set.set(n,[]);
+      set.get(n).push(entry);
+    }
+    return sets;
+  }
+  function ownership(o,sets){
+    if(!sets)return '';
+    const slug=clean(o.path.split('/')[5]);
+    const config=window.__cmMasterRegistry?.sets?.find(s=>s.cardmarketSlugs?.some(x=>clean(x)===slug));
+    const set=sets.get(clean(config?.tcgcollectorExpansion))||sets.get(slug)||
+      sets.get('scarletviolet'+slug)||sets.get('swordshield'+slug);
+    const n=o.name.match(/\([a-z0-9-]+\s+([a-z]*\d+[a-z]?)(?:\/\d+)?\)/i)?.[1];
+    if(!set||!n||!o.key)return 'CSV sin identificar';
+    const rows=(set.get(number(n))||[]).filter(x=>x.language===o.lang.toLowerCase());
+    const variants=o.finish==='Sin marca reverse'?['normal','holo']: [o.finish.toLowerCase()];
+    const count=rows.filter(x=>variants.includes(x.variant)).reduce((a,x)=>a+Number(x.quantity),0);
+    if(count)return (variants.length>1?'En CSV (normal/holo)':'En CSV')+' ×'+count;
+    return rows.length?'Otra variante en CSV':'No figura en CSV en '+o.lang;
   }
   function mount(host) {
     host.innerHTML = `
@@ -71,6 +123,9 @@
       #cm-seller-host button {background:#23304a;color:white;cursor:pointer}
       #cm-seller-host button:disabled {opacity:.5}
       #cm-seller-host article {padding:9px 0;border-bottom:1px solid #dde4ee}
+      #cm-seller-host article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+      #cm-seller-host article img{width:53px;height:74px;object-fit:contain}
+      #cm-seller-host article small{display:block;color:#546176}
       #cm-seller-host output {display:block;background:#edf3fa;padding:9px}
       </style>
       <div class="controls">
@@ -80,16 +135,48 @@
         <label>Desde €<br><input type="number" min="0" step=".01" value="0" style="width:76px" id="sd-min"></label>
         <button type="button" id="sd-run">Analizar</button><button type="button" id="sd-pause" disabled>Pausar</button>
       </div>
-      <p>Referencia sin portes · mediana de los tres vendedores más baratos de la primera página, excluido el tuyo. Misma ficha, idioma, estado y acabado visible. Puede haber variantes sin marcar. Cada ficha e idioma puede requerir una consulta. Puedes pausar y continuar mientras mantengas abierta la página.</p>
+      <p>Referencia sin portes · mediana de los tres vendedores más baratos de la primera página, excluido el tuyo. Mín. y referencia de la misma ficha, idioma, estado y acabado visible. Puede haber variantes sin marcar. Añadir al carrito comprueba la oferta y añade una unidad.</p>
       <output>Introduce un vendedor para empezar.</output>
       <div class="controls">
         <label>Margen +% <input id="sd-margin" type="number" min="0" max="100" value="5" style="width:65px"></label>
         <select id="sd-view" aria-label="Resultados"><option value="good">A precio o mejor</option><option value="all">Todas las valoradas</option><option value="unknown">Sin referencia</option></select>
+        <select id="sd-sort" aria-label="Ordenar por"><option value="saving">Mayor ahorro €</option><option value="discount">Mayor descuento %</option><option value="low">Precio ascendente</option><option value="high">Precio descendente</option></select>
         <button type="button" id="sd-reset" hidden>Nuevo análisis</button>
-      </div><div id="sd-list"></div><button type="button" id="sd-more" hidden>Ver más</button>`;
+      </div><small id="sd-csv"></small><div role="status" id="sd-feedback"></div><div id="sd-list"></div><button type="button" id="sd-more" hidden>Ver más</button>`;
     const get = id=>host.querySelector('#sd-'+id);
     get('name').value=sellerName(location.pathname);
     let job, controller, limit=40;
+    let sets,adding=false;
+    const data=window.CMMasterData;
+    async function loadCollection(){
+      const snap=await data?.getSnapshot?.();
+      if(snap?.entries){
+        sets=collectionIndex(snap.entries);
+        get('csv').textContent='Colección · '+snap.filename+' · normal y holo agrupadas si no hay marca reverse';
+        render();
+      }else get('csv').textContent='Importa tu CSV en Master Sets para comparar con tu colección.';
+    }
+    loadCollection().catch(()=>{get('csv').textContent='CSV no disponible'});
+    async function add(event,o){
+      if(adding||o.added)return;
+      adding=true;
+      const status=get('feedback');
+      get('reset').disabled=true;
+      status.textContent='Comprobando '+o.name+' de '+job.seller+'…';
+      o.busy=true;
+      render();
+      try{
+        await window.CMSellerCart.add(event,o.path,()=>verifyOffer(o,job.seller));
+        o.added=true;
+        status.textContent='Añadida 1 × '+o.name+' · '+job.seller+' · '+money(o.cents);
+      }catch(e){status.textContent=o.name+' · '+e.message}
+      finally{
+        o.feedback=status.textContent;
+        o.busy=adding=false;
+        get('reset').disabled=false;
+        render();
+      }
+    }
     function render(message) {
       if(!job)return;
       if(message)job.message=message;
@@ -97,7 +184,14 @@
       const good=o=>o.ref && o.cents*100<=o.ref*(100+margin);
       const mode=get('view').value;
       const rows=job.done.filter(o=>mode==='unknown'?!o.ref:mode==='all'?o.ref:good(o))
-        .sort((a,b)=>(b.ref-b.cents)-(a.ref-a.cents));
+        .sort((a,b)=>{
+          switch(get('sort').value){
+            case 'low':return a.cents-b.cents;
+            case 'high':return b.cents-a.cents;
+            case 'discount':if(a.ref&&b.ref)return a.cents/a.ref-b.cents/b.ref;
+          }
+          return (b.ref-b.cents)-(a.ref-a.cents);
+        });
       host.querySelector('output').textContent=job.message+' · '+job.pages+' pág. · '+job.total+' filas · '+job.done.length+' revisadas · '+job.skipped+' fuera de filtros · '+job.done.filter(good).length+' a precio o mejor · '+job.done.filter(o=>!o.ref).length+' sin referencia';
       const list=get('list');
       list.replaceChildren();
@@ -108,17 +202,50 @@
         link.textContent=o.name;
         const diff=o.ref-o.cents;
         const detail=document.createElement('div');
-        detail.textContent=(o.cents?money(o.cents):'Precio desconocido')+' · '+(o.ref?
-          'Ref. '+money(o.ref)+' · '+money(Math.abs(diff))+(diff>=0?' por debajo':' por encima')+' ('+((o.cents/o.ref-1)*100).toFixed(1)+' %) · '+o.count+' vendedores':
+        const price=o.cents?money(o.cents):'Precio desconocido';
+        const min=o.min?' · Mín. '+money(o.min):'';
+        const pct=o.ref?(o.cents/o.ref-1)*100:0;
+        const label=!diff?'A precio de referencia':money(Math.abs(diff))+(diff>0?' por debajo':' por encima')+' ('+pct.toFixed(1)+' %)';
+        detail.textContent=price+min+' · '+(o.ref?'Ref. '+money(o.ref)+' · '+label+' · '+o.count+' vendedores':
           o.reason||(o.count===1?'1 vendedor comparable':o.count+' vendedores comparables'));
-        if(o.ref)detail.style.color=good(o)?'#076849':'#a03e25';
-        line.append(link,' · '+[o.lang,o.condition,o.finish].filter(Boolean).join(' · '),detail);
+        if(o.ref)detail.style.color=o.cents*100<=90*o.ref?'#006341':diff>=0?'#14618b':good(o)?'#955300':'#a02c27';
+        if(o.thumbnail){
+          const img=document.createElement('img');
+          img.loading='lazy';img.alt='';img.referrerPolicy='no-referrer';
+          img.onerror=()=>{img.hidden=true;o.thumbnail=''};
+          img.src=o.thumbnail;
+          line.append(img);
+        }
+        const body=document.createElement('div');
+        body.style.flex='1 1 270px';
+        const meta=document.createElement('small');
+        meta.textContent=[o.lang,o.condition,o.finish,ownership(o,sets)].filter(Boolean).join(' · ');
+        body.append(link,meta,detail);
+        if(o.feedback){
+          const note=document.createElement('small');
+          note.textContent=o.feedback;
+          body.append(note);
+        }
+        line.append(body);
+        if(o.path&&o.key&&window.CMSellerCart){
+          const button=document.createElement('button');
+          button.type='button';
+          button.disabled=adding||!!o.added;
+          button.textContent=o.added?'✓ Añadida':o.busy?'Comprobando…':'Añadir al carrito';
+          button.title='1 × '+o.name+' de '+job.seller+' por '+price;
+          button.onclick=event=>add(event,o);
+          line.append(button);
+        }
+        const source=document.createElement('a');
+        source.href=o.page+(o.id?'#'+encodeURIComponent(o.id):'');
+        source.target='_blank';source.rel='noopener';source.textContent=o.id?'Ver oferta':'Página del vendedor';
+        body.append(source);
         list.append(line);
       }
       get('more').hidden=rows.length<=limit;
     }
     get('more').onclick=()=>{limit+=40;render()};
-    for(const id of ['margin','view'])get(id).oninput=()=>{limit=40;render()};
+    for(const id of ['margin','view','sort'])get(id).oninput=()=>{limit=40;render()};
     get('pause').onclick=()=>controller?.abort();
     get('reset').onclick=()=>{host.replaceChildren();mount(host)};
     get('run').onclick=async()=>{
@@ -160,6 +287,7 @@
             job.seen.add(fingerprint);
             job.pages++;
             job.total+=items.length;
+            for(const item of items)item.page=job.url;
             job.url=url?.href;
             job.queue=items.filter(o=>(!get('lang').value||o.lang===get('lang').value)&&(!get('cond').value||o.condition===get('cond').value)&&o.cents>=Math.round(Number(get('min').value)*100));
             job.skipped+=items.length-job.queue.length;
@@ -171,6 +299,7 @@
               const url=new URL(item.path,location.origin);
               const id=languages.find(([code])=>code===item.lang)?.[2];
               if(id)url.searchParams.set('language',id);
+              item.marketUrl=url.href;
               const key=url.href+'|'+item.key;
               if(!job.cache.has(key)){
                 render('Valorando '+item.name);

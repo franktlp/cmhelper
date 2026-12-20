@@ -1,6 +1,6 @@
 
 (async () => {
-  const VERSION = "1.6.6";
+  const VERSION = "1.6.7";
   const STORAGE_KEY = "cm_helper_v540_sellers";
   const MARKET_CACHE_KEY = "cm_helper_v44_market_cache";
   const CATALOG_CACHE_KEY = "cm_helper_v540_product_cache";
@@ -1937,6 +1937,32 @@
     localStorage.setItem(MASTER_ATTEMPTS,JSON.stringify(saved));
   }
   let masterCartBusy=false;
+  // Share the existing cart lock, token handling and response parser with Vendedor.
+  window.CMSellerCart=Object.freeze({
+    articleId:extractMasterArticleId,
+    async add(event,product,verify){
+      if(!event?.isTrusted||event.type!=="click")throw Error("Pulsa el botón para añadir una carta.");
+      if(masterCartBusy||window.CMShippingProbe?.pending())throw Error("Termina primero la otra operación del carrito.");
+      const url=new URL(product,location.origin);
+      if(url.origin!==location.origin||!url.pathname.includes("/Pokemon/Products/Singles/"))throw Error("Ficha no válida.");
+      masterCartBusy=true;
+      try{
+        const token=await getCurrentCartToken(url.href);
+        const id=await verify();
+        if(!/^\d+$/.test(id))throw Error("Oferta sin identificador fiable.");
+        const key="seller-article|"+id;
+        if(hasMasterAttempt(key))throw Error("Ya se intentó añadir esta oferta. Revisa el carrito.");
+        markMasterAttempt(key);
+        try{
+          await addArticleToCart(id,token,1,url.href);
+        }catch(e){
+          if(["seller_refused","unavailable"].includes(e.cartType))clearMasterAttempt(key);
+          else throw Error("Alta sin confirmar. Revisa el carrito antes de repetir. "+e.message);
+          throw e;
+        }
+      }finally{masterCartBusy=false}
+    }
+  });
   window.CMHelperSearchMasterOffers = async function ({
     missing, catalog, language, signal, onProgress, restore, listPath:storedPath
   }) {
