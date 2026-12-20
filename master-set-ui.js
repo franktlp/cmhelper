@@ -1,4 +1,4 @@
-/* Master Set Manager UI 1.6.4 — integrated with Cardmarket Helper.
+/* Master Set Manager UI 1.6.5 — integrated with Cardmarket Helper.
  * Requires CMMasterData, CMPokeCottageXLSX and the Helper search/cart module.
  */
 (()=>{'use strict';
@@ -60,7 +60,7 @@ const detached=new MutationObserver(()=>{
 });
 detached.observe(document.body,{childList:true,subtree:true});
 const head=el('div');head.style='margin:8px 0;font-size:12px;color:#666';
-head.append(el('span',{},'Master Sets · 1.6.4'));p.append(head);
+head.append(el('span',{},'Master Sets · 1.6.5'));p.append(head);
 const context=el('div');context.style='margin:10px 0;padding:8px;background:#f1f3f5;border-radius:6px;font-size:13px';p.append(context);
 const controls=el('div');controls.style='display:flex;gap:8px;margin:12px 0';const lang=el('select'),tier=el('select');[['es','Español'],['en','Inglés']].forEach(([v,t])=>lang.append(el('option',{value:v},t)));[['master','Master'],['grand','Grand Master']].forEach(([v,t])=>tier.append(el('option',{value:v},t)));lang.value=state.lang;tier.value=state.tier;controls.append(lang,tier);p.append(controls);
 const actions=el('div');actions.style='display:flex;gap:6px;flex-wrap:wrap';const choose=el('button',{type:'button'},'Actualizar CSV TCGCollector'),catalog=el('button',{type:'button'},'Actualizar PokéCottage');const search=el('button',{type:'button',disabled:true},'Buscar faltantes en Cardmarket');actions.append(choose,catalog,search);p.append(actions);
@@ -495,7 +495,12 @@ function installTabs(){
   wants.setAttribute('aria-labelledby',wantsTab.id);
   const close=el('button',{type:'button',onclick:()=>wants.querySelector('#cm-close')?.click()},'Cerrar');
   close.style='margin-left:auto';
-  nav.append(wantsTab,masterTab,close);
+  const sellerTab=el('button',{id:'cm-seller-tab',type:'button',role:'tab'},'Vendedor');
+  sellerTab.setAttribute('aria-controls','cm-seller-host');
+  nav.append(wantsTab,masterTab);
+  if(window.CMSellerDeals||window.CMHelperLoadSeller)nav.append(sellerTab);
+  nav.append(close);
+
   const shared=el('div',{id:'cm-shared-controls'});
   shared.style='display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:8px;background:#f1f3f5;border-radius:6px;margin-bottom:10px';
   for(const id of ['cm-condition','cm-card-max-price','cm-cart-max-price','cm-default-ship']){
@@ -525,15 +530,34 @@ function installTabs(){
   settings.append(extras);
   const host=el('section',{id:'cm-master-host',role:'tabpanel',hidden:true});
   host.setAttribute('aria-labelledby',masterTab.id);
-  body.append(nav,shared,settings,wants,host);
+  const deals=el('section',{id:'cm-seller-host',role:'tabpanel',hidden:true});
+  deals.setAttribute('aria-labelledby',sellerTab.id);
+  body.append(nav,shared,settings,wants,host,deals);
+  let loadingSeller=false;
+  async function openSeller(){
+    if(loadingSeller||deals.childElementCount)return;
+    loadingSeller=true;
+    deals.textContent='Cargando Vendedor…';
+    try{
+      if(!window.CMSellerDeals)await window.CMHelperLoadSeller();
+      deals.replaceChildren();
+      window.CMSellerDeals.mount(deals);
+    }catch(error){
+      console.warn('Vendedor no disponible',error);
+      deals.textContent='No se pudo cargar Vendedor. Pulsa su pestaña para reintentar.';
+    }finally{loadingSeller=false}
+  }
   showMode=mode=>{
-    const master=mode==='master';
-    state.mode=master?'master':'wants';
-    save();
-    wants.hidden=master;
+    const master=mode==='master', seller=mode==='seller'&&sellerTab.parentElement===nav;
+    if(!seller){state.mode=master?'master':'wants';save()}
+    deals.hidden=!seller;
+    shared.style.display=seller?"none":"flex";
+    settings.hidden=seller;
+    wants.hidden=master||seller;
+    if(seller)openSeller();
     host.hidden=!master;
     applyBudget.hidden=budgetStatus.hidden=!master;
-    for(const [tab,active] of [[wantsTab,!master],[masterTab,master]]){
+    for(const [tab,active] of [[wantsTab,!master&&!seller],[masterTab,master],[sellerTab,seller]]){
       tab.setAttribute('aria-selected',String(active));
       tab.tabIndex=active?0:-1;
       tab.style='padding:7px 14px;border:1px solid #23304a;border-radius:5px;cursor:pointer;background:'+(active?'#23304a;color:#fff':'#fff;color:#23304a');
@@ -541,11 +565,13 @@ function installTabs(){
     if(master)mount();
   };
   wantsTab.onclick=()=>showMode('wants');
+  sellerTab.onclick=()=>showMode('seller');
   masterTab.onclick=()=>showMode('master');
   nav.onkeydown=e=>{
     if(!['ArrowLeft','ArrowRight'].includes(e.key)||!e.target.matches('[role="tab"]'))return;
     e.preventDefault();
-    const next=e.target===wantsTab?masterTab:wantsTab;
+    const tabs=[...nav.querySelectorAll('[role=tab]')];
+    const next=tabs[(tabs.indexOf(e.target)+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];
     next.click();next.focus();
   };
   document.getElementById('cm-master-launch')?.remove();
@@ -553,7 +579,7 @@ function installTabs(){
   return true;
 }
 function activateMaster(){if(installTabs())showMode?.('master')}
-window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.4'};
+window.CMMasterUI={mount:activateMaster,updateCatalog,version:'1.6.5'};
 if(!installTabs()){
   const observer=new MutationObserver(()=>{
     if(installTabs())observer.disconnect();
