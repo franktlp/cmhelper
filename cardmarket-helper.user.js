@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Cardmarket Helper Loader
 // @namespace    https://github.com/franktlp/cmhelper
-// @version      1.6.4
-// @description  Cardmarket Helper con Wants, Master Sets, portes compartidos y planes persistentes
+// @version      1.6.5
+// @description  Cardmarket Helper con Wants, Master Sets, Vendedor, portes compartidos y planes persistentes
 // @author       franktlp
 // @match        https://www.cardmarket.com/*/Pokemon/*
 // @grant        GM_xmlhttpRequest
@@ -21,7 +21,7 @@
   const workbookURL=/^https:\/\/pokecottagecdn\.com\/mastersets\/downloads\/PokeCottage-[A-Z0-9]+(?:-[A-Z0-9]+)*-Master-Set-Checklist\.xlsx$/;
   const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
   if(page.__cmHelperLoaderActive)return;
-  page.__cmHelperLoaderActive='1.6.4';
+  page.__cmHelperLoaderActive='1.6.5';
   page.__cmMasterFetchPokeCottage=url=>new Promise((resolve,reject)=>{
     if(typeof GM_xmlhttpRequest!=='function'){reject(new Error('Permiso GM_xmlhttpRequest no disponible en Tampermonkey'));return}
     if(typeof url!=='string'||url.length>220||!workbookURL.test(url)){reject(new Error('Checklist de PokéCottage no autorizada'));return}
@@ -40,13 +40,14 @@
   });
   const BASE='https://raw.githubusercontent.com/franktlp/cmhelper/main/';
   // Load all modules from the same verified release.
-  const RELEASE='6a5f649995691fb427d8dc377cf6a40a7a5aa877';
+  const RELEASE='1e70f2d0633a59e3fc3e340e4db6970fb7154db3';
   const PINNED={
     'cardmarket-helper.js':RELEASE,
     'cardmarket-id-catalog.js':RELEASE,
     'master-set-data-adapter.js':RELEASE,
     'master-set-registry.json':RELEASE,
     'master-set-ui.js':RELEASE,
+    'seller-deals.js':RELEASE,
     'pokecottage-xlsx-adapter.js':RELEASE,
     'cardmarket-shipping-probe.js':RELEASE
   };
@@ -81,6 +82,7 @@
       catch(e) { console.warn('Lector XLSX no disponible; la interfaz seguirá funcionando',e); }
       try{await load('cardmarket-shipping-probe.js','Portes observados')}
       catch(e){console.warn('Comprobación de portes no disponible',e)}
+      window.CMHelperLoadSeller=()=>load('seller-deals.js','Vendedor');
       await load('master-set-ui.js','master UI');
     }catch(e){console.warn('Master Sets no se pudo cargar',e)}
   }catch(e){
