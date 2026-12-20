@@ -1,6 +1,6 @@
 
 (async () => {
-  const VERSION = "1.6.8";
+  const VERSION = "1.6.9";
   const STORAGE_KEY = "cm_helper_v540_sellers";
   const MARKET_CACHE_KEY = "cm_helper_v44_market_cache";
   const CATALOG_CACHE_KEY = "cm_helper_v540_product_cache";

@@ -115,15 +115,56 @@
   }
   function reference(doc,item,seller,images) {
     const others = new Map();
+    let alternative=null;
     for(const row of doc.querySelectorAll('.article-row')) {
-      const who = sellerName(row.querySelector('a[href*="/Users/"]')?.getAttribute('href')||'').toLowerCase();
+      const name=sellerName(row.querySelector('a[href*="/Users/"]')?.getAttribute('href')||'');
+      const who=name.toLowerCase();
       if(!who || who===seller.toLowerCase())continue;
-      const offer = parse(row);
-      if(!item.key || offer.key!==item.key)continue;
-      others.set(who,Math.min(others.get(who)??Infinity,offer.cents));
+      const offer=parse(row);
+      if(!item.key||!offer.key)continue;
+      if(offer.key!==item.key){
+        if(offer.lang===item.lang&&offer.condition===item.condition&&(!alternative||offer.cents<alternative.cents))
+          alternative={name,cents:offer.cents,finish:offer.finish,anchor:row.id||''};
+        continue;
+      }
+      if(!others.has(who)||others.get(who).cents>offer.cents)
+        others.set(who,{name,cents:offer.cents,anchor:row.id||''});
     }
-    const prices = [...others.values()].sort((a,b)=>a-b);
-    return {images,min:prices[0],count:prices.length,ref:prices.length>=3?prices[1]:null};
+    const comps=[...others.values()].sort((a,b)=>a.cents-b.cents);
+    return {images,comps,alternative,min:comps[0]?.cents,count:comps.length,ref:comps.length>=3?comps[1].cents:null};
+  }
+  function comparison(o,seller){
+    const box=document.createElement('details');
+    box.open=!!o.expanded;
+    box.ontoggle=()=>{o.expanded=box.open};
+    const title=document.createElement('summary');
+    title.textContent='Ver '+o.count+' ofertas comparables';
+    title.style.cursor='pointer';
+    const note=document.createElement('small');
+    note.textContent=[o.lang,o.condition,o.finish].join(' · ')+' · Primera página sin '+seller+
+      '. Una oferta por vendedor, sin portes. '+(o.ref?'La referencia es el precio central de las tres más baratas.':'Se necesitan tres vendedores para calcular la referencia.');
+    box.append(title,note);
+    if(o.finish==='Reverse'){
+      const reverse=document.createElement('a');
+      const url=new URL(o.marketUrl);
+      url.searchParams.set('isReverseHolo','Y');
+      reverse.href=url.href;
+      reverse.target='_blank';reverse.rel='noopener';
+      reverse.textContent='Comprobar Reverse en Cardmarket';
+      box.append(reverse);
+    }
+    for(const [i,c] of o.comps.entries()){
+      const row=document.createElement('div'),a=document.createElement('a');
+      a.href=o.marketUrl+(c.anchor?'#'+encodeURIComponent(c.anchor):'');
+      a.target='_blank';a.rel='noopener';
+      a.textContent=c.name+' · '+money(c.cents);
+      row.append(a,i===0?' · Mínimo observado':i===1&&o.ref?' · Referencia':i===2?' · Tercera oferta':'');
+      box.append(row);
+    }
+    return box;
+  }
+  function accepts(o,filters){
+    return (!filters.lang||o.lang===filters.lang)&&(!filters.cond||o.condition===filters.cond)&&o.cents>=filters.min;
   }
   async function read(url,signal) {
     const res = await fetch(url,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});
@@ -204,7 +245,7 @@
         <label>Desde €<br><input type="number" min="0" step=".01" value="0" style="width:76px" id="sd-min"></label>
         <button type="button" id="sd-run">Analizar</button><button type="button" id="sd-pause" disabled>Pausar</button>
       </div>
-      <p>Referencia sin portes · mediana de los tres vendedores más baratos de la primera página, excluido el tuyo. Mín. y referencia de la misma ficha, idioma, estado y acabado visible. Puede haber variantes sin marcar. Añadir al carrito comprueba la oferta y añade una unidad.</p>
+      <p>Comparamos ofertas de la primera página del mismo idioma, estado y acabado visible. Excluimos al vendedor analizado y los portes. La referencia usa precios anunciados, no ventas ni la tendencia de Cardmarket. Puede haber variantes sin marcar. Añadir al carrito comprueba la oferta y añade una unidad.</p>
       <output>Introduce un vendedor para empezar.</output>
       <div class="controls">
         <label>Margen +% <input id="sd-margin" type="number" min="0" max="100" value="5" style="width:65px"></label>
@@ -214,6 +255,11 @@
       </div><small id="sd-csv"></small><div role="status" id="sd-feedback"></div><div id="sd-list"></div><button type="button" id="sd-more" hidden>Ver más</button>`;
     const get = id=>host.querySelector('#sd-'+id);
     get('name').value=sellerName(location.pathname);
+    const preferences='cm_seller_filters_v1';
+    try{
+      const saved=JSON.parse(localStorage.getItem(preferences)||'{}');
+      for(const id of ['lang','cond','min'])if(typeof saved[id]==='string')get(id).value=saved[id];
+    }catch{}
     let job, controller, limit=40;
     let sets,adding=false;
     const data=window.CMMasterData;
@@ -261,18 +307,18 @@
           }
           return (b.ref-b.cents)-(a.ref-a.cents);
         });
-      host.querySelector('output').textContent=job.message+' · '+job.pages+' pág. · '+job.total+' filas · '+job.done.length+' revisadas · '+job.skipped+' fuera de filtros · '+job.done.filter(good).length+' a precio o mejor · '+job.done.filter(o=>!o.ref).length+' sin referencia';
+      host.querySelector('output').textContent=job.message+' · Idioma '+(job.filters.lang||'Todos')+' · '+(job.filters.cond||'Todos los estados')+' · Desde '+money(job.filters.min)+' · '+job.pages+' pág. · '+job.total+' filas · '+job.done.length+' revisadas · '+job.skipped+' fuera de filtros · '+job.done.filter(good).length+' a precio o mejor · '+job.done.filter(o=>!o.ref).length+' sin referencia';
       const list=get('list');
       list.replaceChildren();
       for(const o of rows.slice(0,limit)){
         const line=document.createElement('article');
         const link=document.createElement(o.path?'a':'span');
-        if(o.path){link.href=o.path;link.target='_blank';link.rel='noopener';}
+        if(o.path){link.href=o.marketUrl||o.path;link.target='_blank';link.rel='noopener';}
         link.textContent=o.name;
         const diff=o.ref-o.cents;
         const detail=document.createElement('div');
         const price=o.cents?money(o.cents):'Precio desconocido';
-        const min=o.min?' · Mín. '+money(o.min):'';
+        const min=o.min?' · Mín. otros '+money(o.min):'';
         const pct=o.ref?(o.cents/o.ref-1)*100:0;
         const label=!diff?'A precio de referencia':money(Math.abs(diff))+(diff>0?' por debajo':' por encima')+' ('+pct.toFixed(1)+' %)';
         detail.textContent=price+min+' · '+(o.ref?'Ref. '+money(o.ref)+' · '+label+' · '+o.count+' vendedores':
@@ -284,6 +330,14 @@
         const meta=document.createElement('small');
         meta.textContent=[o.lang,o.condition,o.finish,ownership(o,sets)].filter(Boolean).join(' · ');
         body.append(link,meta,detail);
+        if(o.alternative&&o.alternative.cents<Math.max(o.min||0,o.cents)){
+          const alt=o.alternative;
+          const warning=document.createElement('div');
+          warning.style.color='#955300';
+          warning.textContent='Otro acabado · '+alt.finish+' desde '+money(alt.cents)+' · '+alt.name+' ('+o.lang+' '+o.condition+'). Excluido de la referencia.';
+          body.append(warning);
+        }
+        if(o.count)body.append(comparison(o,job.seller));
         if(o.feedback){
           const note=document.createElement('small');
           note.textContent=o.feedback;
@@ -310,7 +364,11 @@
     get('more').onclick=()=>{limit+=40;render()};
     for(const id of ['margin','view','sort'])get(id).oninput=()=>{limit=40;render()};
     get('pause').onclick=()=>controller?.abort();
-    get('reset').onclick=()=>{host.replaceChildren();mount(host)};
+    get('reset').onclick=()=>{
+      const values=['lang','cond','min'].map(id=>[id,get(id).value]);
+      host.replaceChildren();mount(host);
+      for(const [id,value] of values)get(id).value=value;
+    };
     get('run').onclick=async()=>{
       if(controller)return;
       if(!job){
@@ -318,7 +376,9 @@
         if(!seller||!get('min').checkValidity()){host.querySelector('output').textContent='Revisa el vendedor y el precio mínimo.';return}
         const url=new URL('/es/Pokemon/Users/'+encodeURIComponent(seller)+'/Offers/Singles',location.origin);
         url.searchParams.set('sortBy','name_asc');
-        job={seller,url:url.href,path:url.pathname,seen:new Set(),pages:0,total:0,skipped:0,queue:[],done:[],cache:new Map(),last:0};
+        const filters={lang:get('lang').value,cond:get('cond').value,min:Math.round(Number(get('min').value)*100)};
+        try{localStorage.setItem(preferences,JSON.stringify({...filters,min:get('min').value}))}catch{}
+        job={seller,filters,url:url.href,path:url.pathname,seen:new Set(),pages:0,total:0,skipped:0,queue:[],done:[],cache:new Map(),last:0};
         for(const id of ['name','lang','cond','min'])get(id).disabled=true;
       }
       controller=new AbortController();
@@ -352,7 +412,7 @@
             job.total+=items.length;
             for(const item of items)item.page=job.url;
             job.url=url?.href;
-            job.queue=items.filter(o=>(!get('lang').value||o.lang===get('lang').value)&&(!get('cond').value||o.condition===get('cond').value)&&o.cents>=Math.round(Number(get('min').value)*100));
+            job.queue=items.filter(o=>accepts(o,job.filters));
             job.skipped+=items.length-job.queue.length;
           }
           while(job.queue.length){

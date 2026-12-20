@@ -55,7 +55,7 @@ test('pagination, prices, CSV, exact offer revalidation and single cart submissi
   assert.equal(calls,3);
   assert.equal(list.children.length,1);
   const body=()=>list.children[0].children[1].children;
-  assert.match(body()[2].textContent,/Mín. 8,00.*Ref. 10,00/);
+  assert.match(body()[2].textContent,/Mín. otros 8,00.*Ref. 10,00/);
   assert.match(body()[1].textContent,/En CSV.*×2/);
   const event={type:'click',isTrusted:true};
   const click=()=>list.children[0].children.at(-1).onclick(event);
@@ -108,4 +108,32 @@ test('card photos from inventory popovers, lazy images, metadata and fallback af
   for(const image of product){img.onerror();assert.equal(img.src,image)}
   assert.equal(ctx.showPicture(offer),frame);
   img.onerror();assert.equal(frame.textContent,'Sin foto');
+});
+
+test('Pikachu JA reverse: EN excludes it and advertised prices exclude regular copies and the target',()=>{
+  const vm=require('node:vm'),fs=require('node:fs');
+  const src=fs.readFileSync('seller-deals.js','utf8');
+  const ctx={URL,window:{},document:{createElement:elem}};
+  vm.runInNewContext(src.replace('window.CMSellerDeals={mount}', 'window.CMSellerDeals={parse,accepts,reference,comparison}'),ctx);
+  const api=ctx.window.CMSellerDeals;
+  function ja(name,cents,finish='Reverse Holo'){
+    const r=row(name,1,'Japanese','NM',finish),select=r.querySelector;
+    r.querySelector=q=>q.includes('price-container')?{textContent:(cents/100).toFixed(2).replace('.',',')+' €'}:select(q);
+    return r;
+  }
+  const offer=api.parse(ja('kosei69',1000));
+  assert.equal(offer.lang,'JA');
+  assert.equal(offer.finish,'Reverse');
+  assert.equal(api.accepts(offer,{lang:'EN',cond:'NM',min:200}),false);
+  assert.equal(api.accepts(offer,{lang:'',cond:'NM',min:200}),true);
+  const doc={querySelectorAll:()=>[ja('A',450,''),ja('Kosei69',1000),ja('B',1450),ja('C',1499),ja('C',1580),ja('D',1600),ja('E',1700)]};
+  const result=api.reference(doc,offer,'kosei69',[]);
+  assert.equal(result.count,4);
+  assert.equal(result.min,1450);
+  assert.equal(result.ref,1499);
+  assert.equal(result.alternative.cents,450);
+  assert.equal(result.alternative.finish,'Sin marca reverse');
+  const details=api.comparison({...offer,...result,marketUrl:'https://www.cardmarket.com/'},'kosei69');
+  assert.match(details.children[2].href,/isReverseHolo=Y/);
+  assert.match(details.children[4].children[0].textContent,/C · 14,99/);
 });
