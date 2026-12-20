@@ -42,7 +42,7 @@ test('pagination, prices, CSV, exact offer revalidation and single cart submissi
     parseFromString(url){
       const market=url.includes('Products'), next=url.includes('page=2');
       return {querySelector:()=>next?null:{getAttribute:()=>'?page=2'},
-        querySelectorAll:()=>market?[row('ME',1),row('A',9),row('A',8),row('B',10),row('C',12),
+        querySelectorAll:selector=>selector!=='.article-row'&&!selector.includes('stockRow')?[]:market?[row('ME',1),row('A',9),row('A',8),row('B',10),row('C',12),
           row('D',2,'English'),row('E',1,'Spanish','EX'),row('F',3,'Spanish','NM','Reverse Holo')]:
           next?[row('Me',14)]:current};
     }
@@ -54,7 +54,7 @@ test('pagination, prices, CSV, exact offer revalidation and single cart submissi
   assert.match(fields.output.textContent,/2 pág.*3 revisadas/);
   assert.equal(calls,3);
   assert.equal(list.children.length,1);
-  const body=()=>list.children[0].children[0].children;
+  const body=()=>list.children[0].children[1].children;
   assert.match(body()[2].textContent,/Mín. 8,00.*Ref. 10,00/);
   assert.match(body()[1].textContent,/En CSV.*×2/);
   const event={type:'click',isTrusted:true};
@@ -83,4 +83,29 @@ test('pagination, prices, CSV, exact offer revalidation and single cart submissi
   assert.match(body()[1].textContent,/Reverse.*Otra variante/);
   await click();
   assert.equal(posted.length,1);
+});
+
+test('card photos from inventory popovers, lazy images, metadata and fallback after a failed image',()=>{
+  const vm=require('node:vm'),fs=require('node:fs');
+  const src=fs.readFileSync('seller-deals.js','utf8');
+  const ctx={URL,location:{origin:'https://www.cardmarket.com'},document:{createElement:elem}};
+  vm.runInNewContext(src.slice(src.indexOf('function pictures('),src.indexOf('function inventory(')),ctx);
+  const el=(attrs,scope=false)=>({getAttribute:k=>attrs[k]||null,closest:q=>scope&&q.startsWith('.product-image')});
+  const base='https://product-images.s3.cardmarket.com/51/';
+  const row=ctx.pictures({querySelectorAll:()=>[
+    el({'data-bs-content':'<img src=&quot;'+base+'abc/1.jpg&quot;>'}),
+    el({'data-src':'//product-images.s3.cardmarket.com/51/abc/1.jpg'}),
+    el({src:'https://example.net/Products/1.jpg'}),el({src:'/flags/es.jpg'})
+  ]});
+  assert.deepEqual([...row],[base+'abc/1.jpg']);
+  const product=ctx.pictures({querySelectorAll:q=>q.startsWith('meta')?[el({content:base+'3.png'})]:
+    q.startsWith('script')?[{textContent:JSON.stringify({'@type':'Product',image:base+'4.webp'})}]:
+    [el({'data-src':'/Products/2.jpg',src:'/placeholder.jpg'},true)]},true);
+  assert.deepEqual([...product],[ctx.location.origin+'/Products/2.jpg',base+'3.png',base+'4.webp']);
+  const offer={rowImages:row,images:product};
+  const frame=ctx.showPicture(offer),img=frame.children[0];
+  assert.equal(img.src,row[0]);
+  for(const image of product){img.onerror();assert.equal(img.src,image)}
+  assert.equal(ctx.showPicture(offer),frame);
+  img.onerror();assert.equal(frame.textContent,'Sin foto');
 });

@@ -33,16 +33,87 @@
     const valid = cents>0 && lang && /^(MT|NM|EX|GD|LP|PL|PO)$/.test(condition) && !special;
     return {cents,lang,condition,finish,key:valid?[lang,condition,finish].join('|'):''};
   }
+  // Only collect images associated with this product, never other sellers' scans.
+  function pictures(root,product=false){
+    const urls=new Set();
+    function add(raw,explicit=false){
+      if(typeof raw!=='string'||!raw.trim())return;
+      try{
+        const value=raw.trim().replace(/&amp;/g,'&').replace(/\\\//g,'/');
+        const url=new URL(value,location.origin);
+        if(url.protocol!=='https:'||url.username||url.password||url.port)return;
+        if(!/(^|\.)(cardmarket\.com|cardmarket-cdn\.com|cloudfront\.net|cmkt-image\.prd\.s3\.eu-central-1\.amazonaws\.com)$/i.test(url.hostname))return;
+        if(/placeholder|no[-_]?image|cardback|default[-_]?image|\/flags?\/|\/icons?\/|logo|avatar|\.svg$/i.test(url.pathname))return;
+        if(!explicit&&!/product[-_]?images|\/Products\/|\/images\/cards?\//i.test(url.href))return;
+        if(!/\.(?:png|webp|jpe?g|avif)$/i.test(url.pathname)&&!url.hostname.startsWith('product-images.')&&!/\/products?\//i.test(url.pathname))return;
+        urls.add(url.href);
+      }catch{}
+    }
+    const media='img,source,[data-src],[data-image],[data-image-url],[data-bs-content],[data-content],[data-bs-original-title],[data-original-title],[data-bs-title],[data-preview],[data-echo],[data-lazy-src],[data-srcset],[data-bs-img],[data-zoom-image],[data-bs-image],[title*="img"]';
+    for(const node of root.querySelectorAll(media)){
+      if(product&&node.closest?.('.article-row,.table-body,footer,nav,.carousel-related,.related-products'))continue;
+      const specific=product&&!!node.closest?.('.product-image,.card-image,.product-detail-image,#productImage,[itemprop="image"],.image-container,.image-wrapper');
+      if(product&&!specific){
+        const parent=node.closest?.('a[href*="/Products/Singles/"]');
+        if(parent||!node.closest?.('.product-detail,#product,.page-content .page-title-container,main .gallery,main .image,main .col-image,main .product-info'))continue;
+      }
+      for(const key of ['data-src','data-lazy-src','data-echo','data-image','data-image-url','data-bs-image','data-zoom-image','data-preview','data-bs-img','src']){
+        add(node.getAttribute(key),specific);
+      }
+      for(const key of ['data-srcset','srcset']){
+        for(const entry of (node.getAttribute(key)||'').split(','))add(entry.trim().split(/\s+/)[0],specific);
+      }
+      for(const key of ['data-bs-content','data-content','data-bs-title','data-bs-original-title','data-original-title','title']){
+        const html=(node.getAttribute(key)||'').replace(/&quot;|&#34;/g,'"').replace(/&#39;|&apos;/g,"'");
+        for(const m of html.matchAll(/(?:src|data-src)\s*=\s*["']?([^\s"'<>]+)/gi))add(m[1],specific);
+        if(/^https?:\/\//i.test(html))add(html);
+      }
+    }
+    if(product){
+      for(const el of root.querySelectorAll('meta[property="og:image"],meta[property="og:image:secure_url"],meta[name="twitter:image"],meta[itemprop="image"],link[rel="image_src"]'))
+        add(el.getAttribute('content')||el.getAttribute('href'),true);
+      for(const el of root.querySelectorAll('script[type="application/ld+json"]')){
+        try{
+          const data=JSON.parse(el.textContent);
+          for(const record of [].concat(data?.['@graph']||data)){
+            if(![].concat(record?.['@type']).includes('Product'))continue;
+            for(const image of [].concat(record.image||[]))add(image.url||image.contentUrl||image,true);
+          }
+        }catch{}
+      }
+    }
+    return [...urls];
+  }
+  function showPicture(o){
+    if(o.preview)return o.preview;
+    const frame=document.createElement('span');
+    frame.className='sd-preview';
+    const img=document.createElement('img');
+    img.loading='lazy';img.alt=o.name;img.referrerPolicy='origin';
+    const sources=[...new Set([...(o.rowImages||[]),...(o.images||[])])];
+    let index=0;
+    function next(){
+      if(index<sources.length){img.src=sources[index++];return}
+      img.onerror=null;
+      frame.textContent='Sin foto';
+      frame.title='No se encontró una imagen disponible en Cardmarket';
+    }
+    img.onerror=next;
+    frame.append(img);
+    next();
+    o.preview=frame;
+    return frame;
+  }
   function inventory(doc) {
     return [...doc.querySelectorAll('.article-row,[id^="stockRow"]')].map(row=>{
       const a = row.querySelector('a[href*="/Pokemon/Products/Singles/"]');
       const url = new URL(a?.getAttribute('href')||'/',location.origin);
       const path = url.origin===location.origin && /^\/\w+\/Pokemon\/Products\/Singles\/[^/]+\/[^/]+/.test(url.pathname)?url.pathname:'';
       const name = a?.textContent.trim() || path.split('/').pop() || 'Carta sin identificar';
-      return {...parse(row),path,name,id:row.id,article:window.CMSellerCart?.articleId(row)||''};
+      return {...parse(row),path,name,rowImages:pictures(row),id:row.id,article:window.CMSellerCart?.articleId(row)||''};
     });
   }
-  function reference(doc,item,seller) {
+  function reference(doc,item,seller,images) {
     const others = new Map();
     for(const row of doc.querySelectorAll('.article-row')) {
       const who = sellerName(row.querySelector('a[href*="/Users/"]')?.getAttribute('href')||'').toLowerCase();
@@ -52,10 +123,7 @@
       others.set(who,Math.min(others.get(who)??Infinity,offer.cents));
     }
     const prices = [...others.values()].sort((a,b)=>a-b);
-    const image=doc.querySelector('meta[property="og:image"],meta[name="twitter:image"]')?.getAttribute('content')||
-      doc.querySelector('.product-image img, img[itemprop="image"], .card-image img')?.getAttribute('src');
-    const thumbnail=/^https:\/\/(?:[a-z0-9.-]+\.)?(?:cardmarket\.com|cardmarket-cdn\.com|cmkt-image\.prd\.s3\.eu-central-1\.amazonaws\.com|cloudfront\.net)\//i.test(image)?image:'';
-    return {thumbnail,min:prices[0],count:prices.length,ref:prices.length>=3?prices[1]:null};
+    return {images,min:prices[0],count:prices.length,ref:prices.length>=3?prices[1]:null};
   }
   async function read(url,signal) {
     const res = await fetch(url,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});
@@ -124,6 +192,7 @@
       #cm-seller-host button:disabled {opacity:.5}
       #cm-seller-host article {padding:9px 0;border-bottom:1px solid #dde4ee}
       #cm-seller-host article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+      #cm-seller-host .sd-preview{display:grid;place-items:center;flex:0 0 53px;height:74px;font-size:11px;background:#eef2f6;border-radius:4px;color:#52637b;overflow:hidden}
       #cm-seller-host article img{width:53px;height:74px;object-fit:contain}
       #cm-seller-host article small{display:block;color:#546176}
       #cm-seller-host output {display:block;background:#edf3fa;padding:9px}
@@ -209,13 +278,7 @@
         detail.textContent=price+min+' · '+(o.ref?'Ref. '+money(o.ref)+' · '+label+' · '+o.count+' vendedores':
           o.reason||(o.count===1?'1 vendedor comparable':o.count+' vendedores comparables'));
         if(o.ref)detail.style.color=o.cents*100<=90*o.ref?'#006341':diff>=0?'#14618b':good(o)?'#955300':'#a02c27';
-        if(o.thumbnail){
-          const img=document.createElement('img');
-          img.loading='lazy';img.alt='';img.referrerPolicy='no-referrer';
-          img.onerror=()=>{img.hidden=true;o.thumbnail=''};
-          img.src=o.thumbnail;
-          line.append(img);
-        }
+        line.append(showPicture(o));
         const body=document.createElement('div');
         body.style.flex='1 1 270px';
         const meta=document.createElement('small');
@@ -304,8 +367,9 @@
               if(!job.cache.has(key)){
                 render('Valorando '+item.name);
                 const doc=await request(url.href);
+                const images=pictures(doc,true);
                 for(const other of new Map(job.queue.filter(o=>o.path===item.path&&o.lang===item.lang&&o.key).map(o=>[o.key,o])).values())
-                  job.cache.set(url.href+'|'+other.key,reference(doc,other,job.seller));
+                  job.cache.set(url.href+'|'+other.key,reference(doc,other,job.seller,images));
               }
               Object.assign(item,job.cache.get(key));
             }
