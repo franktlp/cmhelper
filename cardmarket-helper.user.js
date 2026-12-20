@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cardmarket Helper Loader
 // @namespace    https://github.com/franktlp/cmhelper
-// @version      1.6.8
+// @version      1.6.9
 // @description  Cardmarket Helper con Wants, Master Sets, Vendedor, portes compartidos y planes persistentes
 // @author       franktlp
 // @match        https://www.cardmarket.com/*/Pokemon/*
@@ -21,7 +21,7 @@
   const workbookURL=/^https:\/\/pokecottagecdn\.com\/mastersets\/downloads\/PokeCottage-[A-Z0-9]+(?:-[A-Z0-9]+)*-Master-Set-Checklist\.xlsx$/;
   const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
   if(page.__cmHelperLoaderActive)return;
-  page.__cmHelperLoaderActive='1.6.8';
+  page.__cmHelperLoaderActive='1.6.9';
   page.__cmMasterFetchPokeCottage=url=>new Promise((resolve,reject)=>{
     if(typeof GM_xmlhttpRequest!=='function'){reject(new Error('Permiso GM_xmlhttpRequest no disponible en Tampermonkey'));return}
     if(typeof url!=='string'||url.length>220||!workbookURL.test(url)){reject(new Error('Checklist de PokéCottage no autorizada'));return}
@@ -40,7 +40,7 @@
   });
   const BASE='https://raw.githubusercontent.com/franktlp/cmhelper/main/';
   // Load all modules from the same verified release.
-  const RELEASE='44b69bfa72edd0b6ada9ff34ee433a50e7307591';
+  const RELEASE='7294e956ca639eacbcd7e767b6f9b548d5f8ec0c';
   const PINNED={
     'cardmarket-helper.js':RELEASE,
     'cardmarket-id-catalog.js':RELEASE,
